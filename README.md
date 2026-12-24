@@ -75,8 +75,8 @@ The seed is wiped right after derivation. For the full threat model, see [THREAT
 
 ### What is stored on the device
 
-- **IndexedDB** (`OwnNotesVaultDB`): encrypted note records (`id`, `nonce`, `ciphertext`, `createdAt`, `updatedAt`) and the verifier token.
-- **localStorage**: non-secret settings only: Supabase URL and anon key (when set in Settings), the optional GitHub token, and the biometric-enabled flag.
+- **IndexedDB** (`OwnNotesVaultDB`): encrypted note records (`id`, `nonce`, `ciphertext`, `createdAt`, `updatedAt`) the verifier token, and the IDs and deletion times of permanently deleted notes (so sync does not bring them back).
+- **localStorage**: Supabase URL and anon key (when set in Settings), the optional GitHub token, and the biometric-enabled flag. When you lock or close the app right after typing, the encrypted note is also held here until it is safely in IndexedDB.
 - **Android keystore**: the phrase, **only** if biometric unlock is turned on.
 
 Encryption keys are never written to any of these.

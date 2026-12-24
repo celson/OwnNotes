@@ -20,6 +20,8 @@ class VaultKeyManager {
   private autoLockTimer: ReturnType<typeof setTimeout> | null = null;
   private autoLockDeadline: number | null = null;
   private lastActivityTime = 0;
+  private beforeLockListeners = new Set<Listener>();
+  private isLocking = false;
   private lockListeners = new Set<Listener>();
   private unlockListeners = new Set<Listener>();
   private activityListeners = new Set<Listener>();
@@ -62,6 +64,13 @@ class VaultKeyManager {
    * Immediately clears and zeroes the vault key in memory.
    */
   public lock(): void {
+    // A before-lock listener may end up calling lock() again; the outer call finishes the job
+    if (this.isLocking) return;
+    if (this.isUnlocked()) {
+      this.isLocking = true;
+      this.notifyBeforeLock();
+      this.isLocking = false;
+    }
     if (this.activeVaultKey) {
       wipe(this.activeVaultKey);
       this.activeVaultKey = null;
@@ -147,6 +156,15 @@ class VaultKeyManager {
     return Math.max(0, Math.ceil((this.autoLockDeadline - Date.now()) / 1000));
   }
 
+  /**
+   * Registers a callback that runs synchronously while keys are still in memory.
+   * Nothing is awaited: work that needs the key must be done before the callback returns.
+   */
+  public onBeforeLock(cb: Listener): () => void {
+    this.beforeLockListeners.add(cb);
+    return () => this.beforeLockListeners.delete(cb);
+  }
+
   public onLock(cb: Listener): () => void {
     this.lockListeners.add(cb);
     return () => this.lockListeners.delete(cb);
@@ -182,6 +200,16 @@ class VaultKeyManager {
     }
   }
 
+  private notifyBeforeLock(): void {
+    for (const cb of this.beforeLockListeners) {
+      try {
+        cb();
+      } catch (err) {
+        console.error('Before-lock listener error:', err);
+      }
+    }
+  }
+
   private notifyActivity(): void {
     for (const cb of this.activityListeners) {
       try {
@@ -197,6 +225,9 @@ class VaultKeyManager {
    * @param force If true, bypasses the 1-second throttle (used on unlock or settings change).
    */
   public resetAutoLockTimer(force = false): void {
+    // Must precede the throttle and any new deadline, or activity on wake would revive the session
+    if (this.lockIfExpired()) return;
+
     const now = Date.now();
     // Throttle high-frequency events (like mousemove) so we don't spam timer resets
     if (!force && now - this.lastActivityTime < 1000) {
@@ -224,6 +255,19 @@ class VaultKeyManager {
     }, this.autoLockMinutes * 60 * 1000);
   }
 
+  /**
+   * Timers are suspended while the machine sleeps, so the wall clock is the authority.
+   */
+  private lockIfExpired(): boolean {
+    // The deadline is only set while auto-lock is enabled
+    if (this.autoLockDeadline === null || Date.now() < this.autoLockDeadline || !this.isUnlocked()) {
+      return false;
+    }
+    console.info('Auto-lock triggered by inactivity timeout');
+    this.lock();
+    return true;
+  }
+
   private setupInactivityListeners(): void {
     if (typeof window === 'undefined') return;
 
@@ -237,6 +281,16 @@ class VaultKeyManager {
     for (const ev of activityEvents) {
       window.addEventListener(ev, onActivity, { passive: true });
     }
+
+    // Hide decrypted content on wake without waiting for input
+    const onWake = () => {
+      this.lockIfExpired();
+    };
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onWake();
+    });
   }
 
   private setupLifecycleGuards(): void {

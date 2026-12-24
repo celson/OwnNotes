@@ -15,6 +15,10 @@ import type { EncryptedSerializedRecord, SupabaseNoteRow } from '../../crypto/ty
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured';
 
+// PostgREST silently caps responses (1000 rows by default) and large request bodies can be rejected.
+const FETCH_PAGE_SIZE = 1000;
+const PUSH_CHUNK_SIZE = 500;
+
 class SupabaseSyncService {
   private syncStatus: SyncStatus = 'idle';
   private lastError: string | null = null;
@@ -140,6 +144,9 @@ class SupabaseSyncService {
         console.error('Supabase push error:', error);
         this.setStatus('error', error.message);
       } else {
+        if (isDeleted) {
+          await storageAdapter.markTombstoneSynced(record.id, record.updatedAt);
+        }
         this.setStatus('synced');
       }
     } catch (err: unknown) {
@@ -190,68 +197,44 @@ class SupabaseSyncService {
 
     if (!(await this.ensureClaimed(client, vaultId))) return;
 
-    try {
-      // 1. Fetch all remote records for this vault
-      const { data: remoteRows, error } = await client
-        .from('ownnotes_records')
-        .select('*')
-        .eq('vault_id', vaultId);
+    // Set once remote rows are being applied, after which the UI has to be refreshed even on failure.
+    let pulled = false;
+    const isSameVault = () => vaultKeyManager.getVaultId() === vaultId;
 
-      if (error) {
-        this.setStatus('error', error.message);
+    try {
+      // 1. Fetch all remote records for this vault (complete or not at all)
+      const { rows: remoteRows, error } = await this.fetchRemoteRows(client, vaultId);
+      if (error !== null) {
+        this.setStatus('error', error);
         return;
       }
 
-      // 2. Fetch all local encrypted records
+      // 2. Merge remote rows into the local database
+      for (const r of remoteRows) {
+        if (!isSameVault()) {
+          this.setStatus('idle');
+          return;
+        }
+        pulled = true;
+        await storageAdapter.applyRemoteRow(r);
+
+        // Auto-clean any residual ciphertext/nonce on deleted tombstones in cloud.
+        // updated_at is left alone: it is the deletion time that conflicts are resolved by.
+        if (r.is_deleted && (r.nonce || r.ciphertext) && isSameVault()) {
+          await client
+            .from('ownnotes_records')
+            .update({ nonce: '', ciphertext: '', created_at: 0 })
+            .eq('id', r.id)
+            .eq('vault_id', vaultId)
+            .eq('is_deleted', true);
+        }
+      }
+
+      // 3. Push local records and deletes that the server is missing or has older versions of.
+      // Read after merging, so that saves made during the sync are included.
       const localRecords = await storageAdapter.getAllEncrypted();
-      const localMap = new Map<string, EncryptedSerializedRecord>();
-      for (const rec of localRecords) {
-        localMap.set(rec.id, rec);
-      }
-
-      // 3. Process remote rows into local database
-      if (remoteRows && remoteRows.length > 0) {
-        for (const r of remoteRows as SupabaseNoteRow[]) {
-          const local = localMap.get(r.id);
-
-          if (r.is_deleted) {
-            if (local) {
-              await storageAdapter.deleteEncrypted(r.id);
-            }
-            // Auto-clean any residual ciphertext/nonce on deleted tombstones in cloud
-            if (r.nonce || r.ciphertext) {
-              await client
-                .from('ownnotes_records')
-                .update({
-                  nonce: '',
-                  ciphertext: '',
-                  created_at: 0,
-                  updated_at: Date.now(),
-                })
-                .eq('id', r.id)
-                .eq('vault_id', vaultId);
-            }
-          } else {
-            if (!local || r.updated_at > local.updatedAt) {
-              await storageAdapter.saveEncrypted({
-                id: r.id,
-                nonce: r.nonce,
-                ciphertext: r.ciphertext,
-                createdAt: r.created_at,
-                updatedAt: r.updated_at,
-              });
-            }
-          }
-        }
-      }
-
-      // 4. Push any local records that don't exist on server or are newer
-      const remoteMap = new Map<string, SupabaseNoteRow>();
-      if (remoteRows) {
-        for (const r of remoteRows as SupabaseNoteRow[]) {
-          remoteMap.set(r.id, r);
-        }
-      }
+      const tombstones = await storageAdapter.getTombstones();
+      const remoteMap = new Map(remoteRows.map((r) => [r.id, r]));
 
       const rowsToPush: SupabaseNoteRow[] = [];
       for (const local of localRecords) {
@@ -269,26 +252,82 @@ class SupabaseSyncService {
         }
       }
 
-      if (rowsToPush.length > 0) {
-        const { error: pushError } = await client.from('ownnotes_records').upsert(rowsToPush);
-        if (pushError) {
-          console.error('Supabase bulk push error:', pushError);
+      for (const { id, deletedAt, synced } of tombstones) {
+        const remote = remoteMap.get(id);
+        const outranksLiveRow = remote && !remote.is_deleted && deletedAt >= remote.updated_at;
+        const unknownToServer = synced === 0 && (!remote || deletedAt > remote.updated_at);
+        if (outranksLiveRow || unknownToServer) {
+          rowsToPush.push({
+            id,
+            vault_id: vaultId,
+            nonce: '',
+            ciphertext: '',
+            created_at: 0,
+            updated_at: deletedAt,
+            is_deleted: true,
+          });
         }
       }
 
-      this.setStatus('synced');
-      const callbacks = [...this.queuedCallbacks];
-      this.queuedCallbacks = [];
-      for (const cb of callbacks) {
-        try {
-          cb();
-        } catch (cbErr) {
-          console.error('Remote changes callback error:', cbErr);
+      for (let i = 0; i < rowsToPush.length; i += PUSH_CHUNK_SIZE) {
+        if (!isSameVault()) {
+          this.setStatus('idle');
+          return;
+        }
+        const chunk = rowsToPush.slice(i, i + PUSH_CHUNK_SIZE);
+        const { error: pushError } = await client.from('ownnotes_records').upsert(chunk);
+        if (pushError) {
+          console.error('Supabase bulk push error:', pushError);
+          this.setStatus('error', pushError.message);
+          return;
+        }
+        for (const row of chunk) {
+          if (row.is_deleted) {
+            await storageAdapter.markTombstoneSynced(row.id, row.updated_at);
+          }
         }
       }
+
+      pulled = true;
+      this.setStatus('synced');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       this.setStatus('error', msg);
+    } finally {
+      if (pulled) this.flushCallbacks();
+    }
+  }
+
+  private flushCallbacks(): void {
+    const callbacks = [...this.queuedCallbacks];
+    this.queuedCallbacks = [];
+    for (const cb of callbacks) {
+      try {
+        cb();
+      } catch (cbErr) {
+        console.error('Remote changes callback error:', cbErr);
+      }
+    }
+  }
+
+  /**
+   * Reads every row of the vault with keyset pagination. Only an empty page ends
+   * the loop, because the server's row cap may be smaller than the requested limit.
+   */
+  private async fetchRemoteRows(
+    client: NonNullable<ReturnType<typeof getSupabaseClient>>,
+    vaultId: string
+  ): Promise<{ rows: SupabaseNoteRow[]; error: string | null }> {
+    const rows: SupabaseNoteRow[] = [];
+    for (;;) {
+      let query = client.from('ownnotes_records').select('*').eq('vault_id', vaultId);
+      if (rows.length > 0) {
+        query = query.gt('id', rows[rows.length - 1].id);
+      }
+      const { data, error } = await query.order('id', { ascending: true }).limit(FETCH_PAGE_SIZE);
+      if (error) return { rows: [], error: error.message };
+      if (!data || data.length === 0) return { rows, error: null };
+      rows.push(...(data as SupabaseNoteRow[]));
     }
   }
 
@@ -331,24 +370,17 @@ class SupabaseSyncService {
 
                 let changedLocally = false;
 
-                if (eventType === 'DELETE' || (newRow && newRow.is_deleted)) {
-                  const idToDelete = newRow?.id || oldRow?.id;
+                // The event may arrive after the vault was locked or switched.
+                if (vaultKeyManager.getVaultId() !== vaultId) return;
+
+                if (eventType === 'DELETE') {
+                  const idToDelete = oldRow?.id;
                   if (idToDelete) {
                     await storageAdapter.deleteEncrypted(idToDelete);
                     changedLocally = true;
                   }
-                } else if (newRow && newRow.id && !newRow.is_deleted) {
-                  const local = (await storageAdapter.getAllEncrypted()).find((r) => r.id === newRow.id);
-                  if (!local || newRow.updated_at > local.updatedAt) {
-                    await storageAdapter.saveEncrypted({
-                      id: newRow.id,
-                      nonce: newRow.nonce,
-                      ciphertext: newRow.ciphertext,
-                      createdAt: newRow.created_at,
-                      updatedAt: newRow.updated_at,
-                    });
-                    changedLocally = true;
-                  }
+                } else if (newRow && newRow.id) {
+                  changedLocally = await storageAdapter.applyRemoteRow(newRow);
                 }
 
                 // If immediate local persistence succeeded, notify listeners right away for instant live UI update

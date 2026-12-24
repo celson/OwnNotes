@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+// @vitest-environment happy-dom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { vaultKeyManager } from '../src/services/vaultKeyManager.js';
 import { generatePhrase } from '../src/crypto/mnemonic.js';
 
@@ -87,5 +88,116 @@ describe('formatAutoLockTime', () => {
     expect(formatAutoLockTime(1)).toBe('1s');
     expect(formatAutoLockTime(0)).toBe('0s');
     expect(formatAutoLockTime(-10)).toBe('0s');
+  });
+});
+
+describe('onBeforeLock', () => {
+  beforeEach(() => {
+    vaultKeyManager.lock();
+  });
+
+  it('runs before the keys are wiped, only when unlocked', () => {
+    const seen: boolean[] = [];
+    const unsubscribe = vaultKeyManager.onBeforeLock(() => {
+      seen.push(vaultKeyManager.getKeyCopy().some((b) => b !== 0));
+    });
+
+    vaultKeyManager.lock();
+    vaultKeyManager.unlock(generatePhrase());
+    vaultKeyManager.lock();
+    vaultKeyManager.lock();
+    expect(seen).toEqual([true]);
+
+    unsubscribe();
+    vaultKeyManager.unlock(generatePhrase());
+    vaultKeyManager.lock();
+    expect(seen).toEqual([true]);
+  });
+
+  it('still locks when a listener throws or re-enters lock()', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let calls = 0;
+    const unsubscribeThrowing = vaultKeyManager.onBeforeLock(() => {
+      throw new Error('boom');
+    });
+    const unsubscribeReentrant = vaultKeyManager.onBeforeLock(() => {
+      calls++;
+      vaultKeyManager.lock();
+    });
+
+    vaultKeyManager.unlock(generatePhrase());
+    vaultKeyManager.lock();
+
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+    expect(calls).toBe(1);
+    unsubscribeThrowing();
+    unsubscribeReentrant();
+    error.mockRestore();
+  });
+});
+
+describe('auto-lock after timers were suspended', () => {
+  const HOUR = 3600e3;
+
+  beforeEach(() => {
+    vaultKeyManager.lock();
+    vaultKeyManager.setAutoLockMinutes(15);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vaultKeyManager.lock();
+    vi.useRealTimers();
+    vaultKeyManager.setAutoLockMinutes(15);
+  });
+
+  // Moves the clock without firing timers, like a sleeping machine
+  const sleep = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it.each([
+    ['mousemove', () => void window.dispatchEvent(new Event('mousemove'))],
+    ['a forced timer reset', () => vaultKeyManager.resetAutoLockTimer(true)],
+    ['an auto-lock setting change', () => vaultKeyManager.setAutoLockMinutes(60)],
+    ['disabling auto-lock', () => vaultKeyManager.setAutoLockMinutes(0)],
+    ['visibilitychange', () => void document.dispatchEvent(new Event('visibilitychange'))],
+    ['focus', () => void window.dispatchEvent(new Event('focus'))],
+    ['pageshow', () => void window.dispatchEvent(new Event('pageshow'))],
+  ])('locks on %s once the deadline has passed', (_name, wake) => {
+    vaultKeyManager.unlock(generatePhrase());
+    sleep(8 * HOUR);
+    wake();
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+  });
+
+  it('checks the deadline before the activity throttle', () => {
+    vaultKeyManager.setAutoLockMinutes(0.005); // 300 ms, shorter than the 1 s throttle
+    vaultKeyManager.unlock(generatePhrase());
+    sleep(500);
+    window.dispatchEvent(new Event('mousemove'));
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+  });
+
+  it('can unlock again after an expired session', () => {
+    vaultKeyManager.unlock(generatePhrase());
+    sleep(8 * HOUR);
+    vaultKeyManager.unlock(generatePhrase());
+    expect(vaultKeyManager.isUnlocked()).toBe(true);
+  });
+
+  it('does not lock on wake while the deadline is still ahead', () => {
+    vaultKeyManager.unlock(generatePhrase());
+    sleep(60e3);
+    window.dispatchEvent(new Event('focus'));
+    expect(vaultKeyManager.isUnlocked()).toBe(true);
+  });
+
+  it('never locks when auto-lock is disabled', () => {
+    vaultKeyManager.setAutoLockMinutes(0);
+    vaultKeyManager.unlock(generatePhrase());
+    sleep(8 * HOUR);
+    window.dispatchEvent(new Event('mousemove'));
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(vaultKeyManager.isUnlocked()).toBe(true);
   });
 });

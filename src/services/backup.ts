@@ -170,10 +170,11 @@ export function validateBackupFile(backup: Partial<VaultBackupFile>): { records:
 
 /**
  * Imports records from a backup JSON file into the current vault.
+ * Local notes that are as new or newer than the backup's are kept.
  */
 export async function importVaultBackup(
   fileContent: string
-): Promise<{ imported: number; version: number }> {
+): Promise<{ imported: number; skipped: number; version: number }> {
   let parsed: Partial<VaultBackupFile>;
   try {
     parsed = JSON.parse(fileContent) as Partial<VaultBackupFile>;
@@ -186,10 +187,9 @@ export async function importVaultBackup(
   let count = 0;
   for (const record of records) {
     if (record.id && record.nonce && record.ciphertext) {
-      await storageAdapter.saveEncrypted(record);
-      count++;
+      if (await storageAdapter.restoreRecord(record)) count++;
     }
   }
 
-  return { imported: count, version };
+  return { imported: count, skipped: records.length - count, version };
 }

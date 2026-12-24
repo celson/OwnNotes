@@ -300,7 +300,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const text = await file.text();
       const res = await importVaultBackup(text);
-      setImportStatus(`Successfully restored ${res.imported} encrypted notes.`);
+      const skipped = res.skipped > 0 ? ` Skipped ${res.skipped} (already up to date or invalid).` : '';
+      setImportStatus(`Successfully restored ${res.imported} encrypted notes.${skipped}`);
       onReloadNotes();
       setTimeout(() => setImportStatus(null), 4000);
     } catch (err) {

@@ -22,8 +22,13 @@ export const App: React.FC = () => {
   // Decrypted note items held in volatile React state
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const selectedNoteIdRef = useRef<string | null>(null);
-  selectedNoteIdRef.current = selectedNoteId;
+
+  // Updated synchronously, so several edits before a re-render build on each other
+  const notesRef = useRef<NoteItem[]>([]);
+  const commitNotes = useCallback((update: (prev: NoteItem[]) => NoteItem[]) => {
+    notesRef.current = update(notesRef.current);
+    setNotes(notesRef.current);
+  }, []);
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -38,8 +43,105 @@ export const App: React.FC = () => {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => supabaseSync.getStatus());
   const [cloudConfigured, setCloudConfigured] = useState(() => isSupabaseConfigured());
 
-  // Debounce save timer
-  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Debounced saves, one per note
+  const pendingSavesRef = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; note: NoteItem }>());
+  // Storage writes and cloud pushes still running, mapped to their note id
+  const writesRef = useRef(new Map<Promise<void>, string>());
+  const pushesRef = useRef(new Map<Promise<void>, string>());
+  // Latest local change per note, so a reload based on an older read can't undo it (null = erased)
+  const localChangesRef = useRef(
+    new Map<string, { seq: number; note: NoteItem | null; deleting?: boolean }>()
+  );
+  const changeSeqRef = useRef(0);
+  const isPurgingRef = useRef(false);
+  const isPurgingCloudRef = useRef(false);
+
+  const recordChange = (id: string, note: NoteItem | null, deleting = false) => {
+    localChangesRef.current.set(id, { seq: ++changeSeqRef.current, note, deleting });
+  };
+
+  const track = (running: Map<Promise<void>, string>, id: string, task: Promise<void>) => {
+    running.set(task, id);
+    return task.finally(() => running.delete(task));
+  };
+
+  const runningFor = (running: Map<Promise<void>, string>, id?: string) =>
+    [...running].filter(([, noteId]) => id === undefined || noteId === id).map(([task]) => task);
+
+  const getEditableNote = (id: string) => {
+    if (isPurgingRef.current || localChangesRef.current.get(id)?.deleting) return undefined;
+    return notesRef.current.find((n) => n.id === id);
+  };
+
+  const cancelPendingSave = (id: string) => {
+    const pending = pendingSavesRef.current.get(id);
+    if (!pending) return undefined;
+    clearTimeout(pending.timer);
+    pendingSavesRef.current.delete(id);
+    return pending.note;
+  };
+
+  const discardPendingSaves = () => {
+    for (const id of [...pendingSavesRef.current.keys()]) cancelPendingSave(id);
+  };
+
+  // Persist a note encrypted. Encryption and the storage write both start before this returns.
+  const persistNoteEncrypted = (noteToSave: NoteItem, isUnloading = false): Promise<void> => {
+    if (!vaultKeyManager.isUnlocked() || isPurgingRef.current) return Promise.resolve();
+
+    const { id } = noteToSave;
+    const logError = (err: unknown) => console.error('Error encrypting and saving note:', err);
+
+    let record: ReturnType<typeof encryptNote>;
+    try {
+      const key = vaultKeyManager.getKeyCopy();
+      record = encryptNote(noteToSave, key);
+      wipe(key);
+    } catch (err) {
+      logError(err);
+      return Promise.resolve();
+    }
+
+    recordChange(id, noteToSave);
+    setIsSaving(true);
+
+    const saving = isUnloading
+      ? storageAdapter.saveBeforeUnload(record)
+      : storageAdapter.saveEncrypted(record);
+    const write = saving
+      .then(() => {
+        // A read issued before this point may still hold the previous version
+        if (localChangesRef.current.get(id)?.note === noteToSave) recordChange(id, noteToSave);
+
+        // Cloud Sync push (skipped during a cloud purge so it can't re-create the row)
+        if (isSupabaseConfigured() && !isPurgingCloudRef.current) {
+          track(pushesRef.current, id, Promise.resolve(supabaseSync.pushRecord(record, false)));
+        }
+      })
+      .catch(logError);
+
+    return track(writesRef.current, id, write).then(() => {
+      if (writesRef.current.size === 0) setIsSaving(false);
+    });
+  };
+
+  const scheduleSave = (note: NoteItem) => {
+    cancelPendingSave(note.id);
+    recordChange(note.id, note);
+    const timer = setTimeout(() => {
+      pendingSavesRef.current.delete(note.id);
+      persistNoteEncrypted(note);
+    }, 350);
+    pendingSavesRef.current.set(note.id, { timer, note });
+  };
+
+  const flushPendingSaves = () => {
+    for (const id of [...pendingSavesRef.current.keys()]) {
+      const note = cancelPendingSave(id);
+      // lock() also runs on beforeunload/pagehide, and the two cases can't be told apart here
+      if (note) persistNoteEncrypted(note, true);
+    }
+  };
 
   // Check if vault exists on mount
   useEffect(() => {
@@ -50,14 +152,14 @@ export const App: React.FC = () => {
       }
     });
 
+    const unregBeforeLock = vaultKeyManager.onBeforeLock(flushPendingSaves);
+
     const unregLock = vaultKeyManager.onLock(() => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-        saveTimeoutRef.current = null;
-      }
+      discardPendingSaves();
       setIsUnlocked(false);
       // Evict decrypted plaintext from React state immediately
-      setNotes([]);
+      localChangesRef.current.clear();
+      commitNotes(() => []);
       setSelectedNoteId(null);
       // The sync proof is gone now; force re-claim on next unlock/sync.
       supabaseSync.resetClaim();
@@ -73,10 +175,13 @@ export const App: React.FC = () => {
     });
 
     return () => {
+      unregBeforeLock();
       unregLock();
       unregUnlock();
       unregSync();
     };
+    // Subscribe once: the save helpers only touch refs and state setters, so first-render copies stay valid
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Load and decrypt notes when vault is unlocked
@@ -84,6 +189,10 @@ export const App: React.FC = () => {
     if (!vaultKeyManager.isUnlocked()) return;
 
     try {
+      // e.g. a flush started by lock() right before a quick unlock
+      await Promise.all(runningFor(writesRef.current));
+      await storageAdapter.recoverStagedRecords();
+      const readSeq = changeSeqRef.current;
       const records = await storageAdapter.getAllEncrypted();
       const key = vaultKeyManager.getKeyCopy();
 
@@ -141,33 +250,32 @@ Enjoy private note taking!
       // Sort notes: pinned first, then updatedAt desc
       decryptedList.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || b.updatedAt - a.updatedAt);
 
-      setNotes((prevNotes) => {
-        const currentSelectedId = selectedNoteIdRef.current;
-        const activeDraft = currentSelectedId ? prevNotes.find((p) => p.id === currentSelectedId) : null;
-
-        // The stored decryptedList is the source of truth; never resurrect deleted notes from prevNotes!
-        return decryptedList.map((n) => {
-          if (activeDraft && n.id === activeDraft.id && saveTimeoutRef.current) {
-            // Retain active unpersisted typing draft while user is editing
-            return activeDraft;
-          }
-          return n;
-        });
+      // Storage decides which notes exist (never resurrect deleted ones); newer local edits win
+      const writing = new Set(writesRef.current.values());
+      const merged = decryptedList.flatMap((stored) => {
+        const local = localChangesRef.current.get(stored.id);
+        if (!local) return [stored];
+        const changedSinceRead = local.seq > readSeq;
+        if (!local.note) return local.deleting || changedSinceRead ? [] : [stored];
+        if (pendingSavesRef.current.has(stored.id) || writing.has(stored.id)) return [local.note];
+        return [changedSinceRead && local.note.updatedAt >= stored.updatedAt ? local.note : stored];
       });
+
+      commitNotes(() => merged);
 
       setSelectedNoteId((prevId) => {
         // If the current note still exists in storage, preserve selection
-        if (prevId && decryptedList.some((n) => n.id === prevId)) {
+        if (prevId && merged.some((n) => n.id === prevId)) {
           return prevId;
         }
         // If the selected note was deleted remotely, select the first visible non-trashed note, or first note, or null
-        const firstVisible = decryptedList.find((n) => !n.isTrashed);
-        return firstVisible ? firstVisible.id : (decryptedList.length > 0 ? decryptedList[0].id : null);
+        const firstVisible = merged.find((n) => !n.isTrashed);
+        return firstVisible ? firstVisible.id : (merged.length > 0 ? merged[0].id : null);
       });
     } catch (err) {
       console.error('Error loading encrypted notes:', err);
     }
-  }, []);
+  }, [commitNotes]);
 
   // Initial load and cloud sync trigger on unlock
   useEffect(() => {
@@ -189,29 +297,6 @@ Enjoy private note taking!
     }
   }, [isUnlocked, loadDecryptedNotes]);
 
-  // Persist a note encrypted
-  const persistNoteEncrypted = async (noteToSave: NoteItem) => {
-    if (!vaultKeyManager.isUnlocked()) return;
-
-    try {
-      setIsSaving(true);
-      const key = vaultKeyManager.getKeyCopy();
-      const record = encryptNote(noteToSave, key);
-      wipe(key);
-
-      await storageAdapter.saveEncrypted(record);
-
-      // Cloud Sync push
-      if (isSupabaseConfigured()) {
-        supabaseSync.pushRecord(record, false);
-      }
-    } catch (err) {
-      console.error('Error encrypting and saving note:', err);
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
   // Create new note
   const handleNewNote = async () => {
     // Reset filters and search so user immediately sees their new note
@@ -232,7 +317,7 @@ Enjoy private note taking!
       updatedAt: Date.now(),
     };
 
-    setNotes((prev) => [newNote, ...prev]);
+    commitNotes((prev) => [newNote, ...prev]);
     setSelectedNoteId(newNote.id);
     await persistNoteEncrypted(newNote);
   };
@@ -241,65 +326,69 @@ Enjoy private note taking!
   const handleUpdateNote = (updatedFields: Partial<NoteItem>) => {
     if (!selectedNoteId) return;
 
-    setNotes((prev) => {
-      return prev.map((n) => {
-        if (n.id === selectedNoteId) {
-          const updated = {
-            ...n,
-            ...updatedFields,
-            updatedAt: Date.now(),
-          };
+    const current = getEditableNote(selectedNoteId);
+    if (!current) return;
 
-          // Debounce encryption and storage write
-          if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-          saveTimeoutRef.current = setTimeout(async () => {
-            try {
-              await persistNoteEncrypted(updated);
-            } finally {
-              saveTimeoutRef.current = null;
-            }
-          }, 350);
+    const updated = { ...current, ...updatedFields, updatedAt: Date.now() };
+    commitNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+    scheduleSave(updated);
+  };
 
-          return updated;
-        }
-        return n;
-      });
-    });
+  const firstActiveNoteId = (excludedId: string) =>
+    notesRef.current.find((n) => n.id !== excludedId && !n.isTrashed)?.id ?? null;
+
+  const erasePermanently = async (id: string) => {
+    const draft = cancelPendingSave(id);
+    recordChange(id, null, true);
+
+    let deletedAt: number;
+    try {
+      // A save already running must land before the delete, not after it
+      await Promise.all(runningFor(writesRef.current, id));
+      deletedAt = await storageAdapter.deleteWithTombstone(id);
+    } catch (err) {
+      localChangesRef.current.delete(id);
+      if (draft) persistNoteEncrypted(draft);
+      throw err;
+    }
+    recordChange(id, null);
+
+    if (isSupabaseConfigured()) {
+      const pushDeletion = () =>
+        supabaseSync.pushRecord(
+          { id, nonce: '', ciphertext: '', createdAt: 0, updatedAt: deletedAt },
+          true
+        );
+      // An older upsert still on the wire must not arrive after the deletion
+      const earlier = runningFor(pushesRef.current, id);
+      if (earlier.length > 0) {
+        Promise.allSettled(earlier).then(pushDeletion);
+      } else {
+        pushDeletion();
+      }
+    }
+
+    commitNotes((prev) => prev.filter((n) => n.id !== id));
+    setSelectedNoteId((prevId) => (prevId === id ? firstActiveNoteId(id) : prevId));
   };
 
   // Delete or move to trash
   const handleDeleteNote = async (id: string, permanent = false) => {
     if (permanent) {
-      await storageAdapter.deleteEncrypted(id);
-      if (isSupabaseConfigured()) {
-        supabaseSync.pushRecord(
-          { id, nonce: '', ciphertext: '', createdAt: 0, updatedAt: Date.now() },
-          true
-        );
-      }
-      setNotes((prev) => prev.filter((n) => n.id !== id));
-      setSelectedNoteId((prevId) => {
-        if (prevId === id) {
-          const remaining = notes.filter((n) => n.id !== id && !n.isTrashed);
-          return remaining.length > 0 ? remaining[0].id : null;
-        }
-        return prevId;
-      });
-    } else {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-        saveTimeoutRef.current = null;
-      }
-      const noteToTrash = notes.find((n) => n.id === id);
-      if (noteToTrash) {
-        const updated = { ...noteToTrash, isTrashed: true, updatedAt: Date.now() };
-        setNotes((prev) => prev.map((n) => (n.id === id ? updated : n)));
-        await persistNoteEncrypted(updated);
-        if (activeFilter !== 'trash') {
-          const remaining = notes.filter((n) => n.id !== id && !n.isTrashed);
-          setSelectedNoteId(remaining.length > 0 ? remaining[0].id : null);
-        }
-      }
+      await erasePermanently(id);
+      return;
+    }
+
+    const noteToTrash = getEditableNote(id);
+    if (!noteToTrash) return;
+
+    // noteToTrash already carries the unsaved draft, so its pending save is redundant
+    cancelPendingSave(id);
+    const updated = { ...noteToTrash, isTrashed: true, updatedAt: Date.now() };
+    commitNotes((prev) => prev.map((n) => (n.id === id ? updated : n)));
+    await persistNoteEncrypted(updated);
+    if (activeFilter !== 'trash') {
+      setSelectedNoteId(firstActiveNoteId(id));
     }
   };
 
@@ -329,7 +418,9 @@ Enjoy private note taking!
 
   const handlePurgeVault = async (purgeCloud = false) => {
     if (purgeCloud && isSupabaseConfigured()) {
+      isPurgingCloudRef.current = true;
       try {
+        await Promise.all(runningFor(pushesRef.current));
         const result = await supabaseSync.purgeRemoteVault();
         if (!result.success) {
           alert(
@@ -346,11 +437,22 @@ Enjoy private note taking!
             'Local data was NOT reset, so nothing is lost — fix the connection and try again.'
         );
         return;
+      } finally {
+        isPurgingCloudRef.current = false;
       }
     }
-    await biometricService.disableBiometrics();
-    await storageAdapter.resetVault();
-    vaultKeyManager.lock();
+
+    // The purge is now certain: nothing may be written back, including by the flush on lock()
+    isPurgingRef.current = true;
+    try {
+      discardPendingSaves();
+      await Promise.all(runningFor(writesRef.current));
+      await biometricService.disableBiometrics();
+      await storageAdapter.resetVault();
+      vaultKeyManager.lock();
+    } finally {
+      isPurgingRef.current = false;
+    }
     setHasExistingVault(false);
     setShowCreateModal(true);
     setIsSettingsOpen(false);

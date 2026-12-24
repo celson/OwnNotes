@@ -3,7 +3,7 @@
 > **Zero-knowledge encrypted notes for Web (PWA), Android and Desktop.**
 > Your 12-word BIP-39 phrase is your identity and your key. There are no accounts, no passwords and no password reset.
 
-Current version: **0.5.13**
+Current version: **0.5.14**
 
 ---
 

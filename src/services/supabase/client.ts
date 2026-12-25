@@ -113,6 +113,14 @@ async function revokeSession(
   }
 }
 
+/** Cuts this tab's client off from the stored session, without touching the session itself. */
+export function detachSupabaseClient(): void {
+  const client = cachedClient;
+  sessionGeneration++;
+  resetSupabaseClient();
+  void client?.auth.stopAutoRefresh().catch(() => {});
+}
+
 /**
  * Forgets this device's Supabase session. Everything local happens before this returns, so a vault
  * opened right afterwards starts from a clean client. The server is told in the background.
@@ -129,17 +137,14 @@ export function discardSupabaseSession(): void {
     // Unreadable session: there is nothing to revoke
   }
 
-  sessionGeneration++;
-  resetSupabaseClient();
+  detachSupabaseClient();
   try {
     localStorage.removeItem(SUPABASE_AUTH_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }
 
-  if (!client) return;
-  void client.auth.stopAutoRefresh().catch(() => {});
-  if (session && config) void revokeSession(client, session, config);
+  if (client && session && config) void revokeSession(client, session, config);
 }
 
 /**

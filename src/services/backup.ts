@@ -190,9 +190,16 @@ export async function importVaultBackup(
   }
 
   const { records, invalid, version } = validateBackupFile(parsed);
+  const vaultId = vaultKeyManager.getVaultId();
 
   let count = 0;
   for (const record of records) {
+    // The vault may have been erased or replaced meanwhile: nothing may be written back
+    if (vaultKeyManager.getVaultId() !== vaultId) {
+      throw new Error(
+        `The vault was locked during the import, after ${count} notes were restored. Unlock it and import the file again.`
+      );
+    }
     if (record.id && record.nonce && record.ciphertext) {
       if (await storageAdapter.restoreRecord(record)) count++;
     }

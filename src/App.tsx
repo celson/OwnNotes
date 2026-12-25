@@ -4,7 +4,7 @@ import { storageAdapter } from './services/storage/indexedDbAdapter.js';
 import { encryptNote, decryptNote, wipe, generateUUID } from './crypto/index.js';
 import type { NoteItem } from './crypto/types.js';
 import { supabaseSync, isSupabaseConfigured, type SyncStatus } from './services/supabase/index.js';
-import { eraseLocalVault } from './services/eraseVault.js';
+import { eraseLocalVault, onVaultErasedElsewhere } from './services/eraseVault.js';
 
 import { SecurityHeader } from './components/SecurityHeader.js';
 import { Sidebar, type FilterType } from './components/Sidebar.js';
@@ -163,6 +163,10 @@ export const App: React.FC = () => {
       localChangesRef.current.clear();
       commitNotes(() => []);
       setSelectedNoteId(null);
+      // Search terms and tags are vault content too, and would hide the notes of another vault
+      setSearchQuery('');
+      setSelectedTag(null);
+      setActiveFilter('all');
       // The sync proof is gone now; force re-claim on next unlock/sync.
       supabaseSync.resetClaim();
     });
@@ -170,6 +174,11 @@ export const App: React.FC = () => {
     const unregUnlock = vaultKeyManager.onUnlock(() => {
       setIsUnlocked(true);
       setShowCreateModal(false);
+    });
+
+    const unregErased = onVaultErasedElsewhere(() => {
+      discardPendingSaves();
+      vaultKeyManager.lock();
     });
 
     const unregSync = supabaseSync.onStatusChange((status) => {
@@ -180,6 +189,7 @@ export const App: React.FC = () => {
       unregBeforeLock();
       unregLock();
       unregUnlock();
+      unregErased();
       unregSync();
     };
     // Subscribe once: the save helpers only touch refs and state setters, so first-render copies stay valid
@@ -509,7 +519,9 @@ Enjoy private note taking!
         />
 
         <ErrorBoundary>
+          {/* Remounted on lock, which drops its search text and the undo history */}
           <Editor
+            key={isUnlocked ? 'unlocked' : 'locked'}
             note={selectedNote}
             notes={notes}
             onSelectNote={handleSelectNoteFromMention}

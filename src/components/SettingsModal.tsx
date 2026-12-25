@@ -229,6 +229,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTimeout(() => setBiometricMessage(null), 3500);
     } catch (err) {
       console.error('Failed to disable biometrics:', err);
+      setBiometricMessage({
+        type: 'error',
+        text: 'Não foi possível apagar a frase guardada para a biometria. Tente desativar de novo.',
+      });
     } finally {
       setIsTogglingBiometrics(false);
     }
@@ -341,8 +345,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       setIsTesting(true);
       // The session of one project must not be sent to another
-      const previous = getSupabaseConfig();
-      if (previous && previous.url !== supabaseUrl.trim()) discardSupabaseSession();
+      // (older versions kept it after a disconnect, so there may be no previous project)
+      if (getSupabaseConfig()?.url !== supabaseUrl.trim()) discardSupabaseSession();
       setSupabaseConfig(supabaseUrl, supabaseAnonKey);
       resetSupabaseClient();
       supabaseSync.resetClaim();

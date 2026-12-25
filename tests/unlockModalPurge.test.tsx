@@ -7,7 +7,9 @@ const h = vi.hoisted(() => ({
   records: [] as { id: string }[],
   // A note whose save was cut short by closing the app
   staged: [] as { id: string }[],
+  tombstones: [] as { id: string; synced: 0 | 1 }[],
   resetError: null as Error | null,
+  biometricError: null as Error | null,
   unlockedAtReset: null as boolean | null,
   isUnlocked: (): boolean => false,
   // Whether the phrase of the stored vault is held behind biometrics on this device
@@ -18,6 +20,7 @@ vi.mock('../src/services/storage/indexedDbAdapter.js', () => ({
   storageAdapter: {
     getVerifierToken: async () => h.token,
     getAllEncrypted: async () => h.records,
+    getTombstones: async () => h.tombstones,
     recoverStagedRecords: async () => void h.records.push(...h.staged.splice(0)),
     initVault: async (t: string) => void (h.token = t),
     resetVault: async () => {
@@ -38,7 +41,10 @@ vi.mock('../src/services/biometricService.js', () => ({
       h.biometricPhrase = true;
       return { success: true };
     },
-    disableBiometrics: async () => void (h.biometricPhrase = false),
+    disableBiometrics: async () => {
+      if (h.biometricError) throw h.biometricError;
+      h.biometricPhrase = false;
+    },
   },
 }));
 
@@ -76,7 +82,9 @@ beforeEach(() => {
   h.token = tokenOf(generatePhrase());
   h.records = [{ id: 'a' }];
   h.staged = [];
+  h.tombstones = [];
   h.resetError = null;
+  h.biometricError = null;
   h.unlockedAtReset = null;
   h.isUnlocked = () => vaultKeyManager.isUnlocked();
   h.biometricPhrase = true;
@@ -110,6 +118,16 @@ describe('Removing the local vault from the unlock screen', () => {
     await screen.findByText(/could not be completely erased \(disk failure\)/);
     h.records = [];
     expectOldVaultGone();
+  });
+
+  it('"Clear Local Data" says so when the biometric phrase could not be deleted', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    h.biometricError = new Error('keystore busy');
+    render(<UnlockModal onUnlocked={() => {}} onSwitchToCreate={() => {}} />);
+    await clearLocalData();
+
+    await screen.findByText(/could not be completely erased \(keystore busy\)/);
+    expect(h.records).toEqual([]);
   });
 
   it('"Replace & Open" removes the phrase and credentials of the vault that was replaced', async () => {
@@ -154,6 +172,23 @@ describe('Opening another phrase over a vault without notes', () => {
 
     await screen.findByText('Replace & Open');
     expect(h.records).toEqual([{ id: 'late' }]);
+  });
+});
+
+describe('Opening another phrase over a vault whose notes were all deleted', () => {
+  it.each([
+    ['asks first while the cloud does not know about the deletes', 0 as const],
+    ['opens directly once the cloud knows about them', 1 as const],
+  ])('%s', async (_name, synced) => {
+    h.records = [];
+    h.tombstones = [{ id: 'a', synced }];
+    const onUnlocked = vi.fn();
+    const { container } = render(<UnlockModal onUnlocked={onUnlocked} onSwitchToCreate={() => {}} />);
+    submitPhrase(container, generatePhrase());
+
+    if (synced) await waitFor(() => expect(onUnlocked).toHaveBeenCalled());
+    else await screen.findByText('Replace & Open');
+    expect(h.unlockedAtReset).toBe(synced ? false : null);
   });
 });
 

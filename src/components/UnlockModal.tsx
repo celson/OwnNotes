@@ -284,7 +284,9 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
           // A save cut short by closing the app is a note too
           await storageAdapter.recoverStagedRecords();
           const existingRecords = await storageAdapter.getAllEncrypted();
-          if (existingRecords.length === 0) {
+          // Without its unsynced deletes, the old vault would get the deleted notes back from the cloud
+          const unsyncedDeletes = (await storageAdapter.getTombstones()).filter((t) => t.synced === 0);
+          if (existingRecords.length === 0 && unsyncedDeletes.length === 0) {
             // Local vault has no notes (orphan token from previous test/session)
             // Re-initialize seamlessly with the valid phrase!
             await eraseLocalVault();
@@ -292,7 +294,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
             const token = createVerifierToken(verifierKey);
             await storageAdapter.initVault(token);
           } else {
-            // Local vault has notes from another phrase
+            // Local vault has notes or unsynced deletes from another phrase
             setVaultMismatch(true);
             setErrorMessage(
               'This 12-word recovery phrase is valid, but belongs to a different vault than the one stored in this browser.'

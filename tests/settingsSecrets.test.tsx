@@ -75,6 +75,17 @@ it('does not take the Supabase session to another project', async () => {
   expect(localStorage.getItem(SESSION)).toBeNull();
 });
 
+it('does not take a session that outlived its project to a new one', async () => {
+  localStorage.removeItem('ownnotes_supabase_url');
+  render(settings());
+  fireEvent.click(screen.getAllByRole('button').find((b) => /Supabase/.test(b.textContent ?? ''))!);
+  const [url, key] = screen.getAllByRole('textbox').concat([...document.querySelectorAll<HTMLElement>('input[type="password"]')]);
+  fireEvent.change(url, { target: { value: 'https://two.invalid' } });
+  fireEvent.change(key, { target: { value: 'anon' } });
+  await save();
+  expect(localStorage.getItem(SESSION)).toBeNull();
+});
+
 it('forgets the Supabase session when the project is disconnected', () => {
   openCloudTab();
   fireEvent.click(screen.getAllByRole('button').find((b) => /Disconnect/.test(b.textContent ?? ''))!);

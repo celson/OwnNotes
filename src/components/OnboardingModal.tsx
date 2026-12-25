@@ -115,7 +115,8 @@ ${phrase}
       onVaultCreated();
     } catch (err) {
       console.error('Failed to initialize vault:', err);
-      setBackupWarning('Error initializing vault. Please try again.');
+      const msg = err instanceof Error ? err.message : String(err);
+      setBackupWarning(`Error initializing vault (${msg}). Please try again.`);
     } finally {
       setIsInitializing(false);
     }

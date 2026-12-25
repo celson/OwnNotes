@@ -366,6 +366,30 @@ describe('settings', () => {
   });
 });
 
+describe('locking', () => {
+  it('forgets the search text and the filters', async () => {
+    await start();
+    const search = () => screen.getByPlaceholderText(/search/i) as HTMLInputElement;
+    fireEvent.change(search(), { target: { value: 'private term' } });
+    expect(search().value).toBe('private term');
+    act(() => vaultKeyManager.lock());
+    expect(search().value).toBe('');
+  });
+
+  it('happens, without saving the pending edit, when another tab erases the vault', async () => {
+    await start();
+    type('A2');
+    h.local.clear();
+    const otherTab = new BroadcastChannel('ownnotes-vault-erased');
+    otherTab.postMessage('erased');
+    await wait(450);
+    otherTab.close();
+
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+    expect(h.local.size).toBe(0);
+  });
+});
+
 describe('purge that fails', () => {
   it('locks the vault, tells the user and does not offer a new vault', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});

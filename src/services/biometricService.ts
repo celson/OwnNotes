@@ -148,21 +148,32 @@ class BiometricService {
 
   /**
    * Disables biometric unlock and purges the stored credentials from hardware KeyStore.
+   * Rejects if a copy of the phrase is still stored afterwards.
    */
   public async disableBiometrics(): Promise<void> {
     try {
       if (Capacitor.isNativePlatform()) {
-        const results = await Promise.allSettled(
-          [PROTECTED_SERVER_ID, LEGACY_SERVER_ID].map((server) => NativeBiometric.deleteCredentials({ server }))
+        const results = await Promise.all(
+          [PROTECTED_SERVER_ID, LEGACY_SERVER_ID].map((server) => this.deleteCredential(server))
         );
-        for (const result of results) {
-          if (result.status === 'rejected') {
-            console.warn('Could not purge biometric credentials from KeyStore:', result.reason);
-          }
+        if (results.includes(false)) {
+          throw new Error('the recovery phrase stored for biometric unlock could not be deleted');
         }
       }
     } finally {
       localStorage.removeItem(BIOMETRIC_STORAGE_KEY);
+    }
+  }
+
+  /** Returns false if the credential is, or may be, still stored */
+  private async deleteCredential(server: string): Promise<boolean> {
+    try {
+      await NativeBiometric.deleteCredentials({ server });
+      return true;
+    } catch (err) {
+      console.warn('Could not purge biometric credentials from KeyStore:', err);
+      // Without a stored credential there was nothing to delete, and nothing is left behind
+      return this.isSaved(server).then((saved) => !saved, () => false);
     }
   }
 

@@ -315,6 +315,8 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
       setIsUnlocking(true);
       setErrorMessage(null);
       await storageAdapter.resetVault();
+      // The phrase held behind biometrics opened the vault that was just removed
+      await biometricService.disableBiometrics();
       const { verifierKey } = vaultKeyManager.unlock(cleanPhrase);
       const token = createVerifierToken(verifierKey);
       wipe(verifierKey);
@@ -332,6 +334,8 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
   const handlePurgeVault = async () => {
     await storageAdapter.resetVault();
     vaultKeyManager.lock();
+    await biometricService.disableBiometrics();
+    setBiometricEnabled(false);
     await clearStoredCredentials();
     setShowPurgeConfirm(false);
     setVaultMismatch(false);

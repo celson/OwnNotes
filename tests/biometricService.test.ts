@@ -297,10 +297,15 @@ describe('BiometricService', () => {
       plain.set(LEGACY, PHRASE);
       guarded.set(PROTECTED, PHRASE);
       vi.mocked(NativeBiometric.deleteCredentials).mockRejectedValueOnce(new Error('busy'));
-      await biometricService.disableBiometrics();
+      await expect(biometricService.disableBiometrics()).rejects.toThrow(/could not be deleted/);
       expect(plain.has(LEGACY)).toBe(false);
       expect(NativeBiometric.deleteCredentials).toHaveBeenCalledTimes(2);
       expect(localStorage.getItem(FLAG)).toBeNull();
+    });
+
+    it('does not report a failed deletion when no phrase was stored', async () => {
+      vi.mocked(NativeBiometric.deleteCredentials).mockRejectedValueOnce(new Error('busy'));
+      await expect(biometricService.disableBiometrics()).resolves.toBeUndefined();
     });
   });
 });

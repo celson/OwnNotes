@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   readDelay: 5,
   purgeResult: { success: true } as { success: boolean; message?: string },
   deletedAt: 123456,
+  resetError: null as Error | null,
 }));
 
 vi.mock('../src/services/storage/indexedDbAdapter.js', () => ({
@@ -39,6 +40,7 @@ vi.mock('../src/services/storage/indexedDbAdapter.js', () => ({
     hasExistingVault: async () => h.token !== null,
     initVault: async (t: string) => void (h.token = t),
     resetVault: async () => {
+      if (h.resetError) throw h.resetError;
       h.local.clear();
       h.token = null;
     },
@@ -144,6 +146,7 @@ beforeEach(() => {
   h.saveGate = null;
   h.readDelay = 5;
   h.purgeResult = { success: true };
+  h.resetError = null;
   vi.stubGlobal('fetch', async () => ({ ok: false, status: 500 }));
   vi.stubGlobal('alert', () => {});
 });
@@ -350,6 +353,57 @@ describe('a vault opened right after a purge', () => {
 
     expect(h.local.size).toBe(before + 1);
     localStorage.clear();
+  });
+});
+
+describe('settings', () => {
+  it('close when the vault locks', async () => {
+    await start();
+    fireEvent.click(screen.getByTitle('Vault Settings'));
+    screen.getByText('Danger Zone');
+    act(() => vaultKeyManager.lock());
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+  });
+});
+
+describe('locking', () => {
+  it('forgets the search text and the filters', async () => {
+    await start();
+    const search = () => screen.getByPlaceholderText(/search/i) as HTMLInputElement;
+    fireEvent.change(search(), { target: { value: 'private term' } });
+    expect(search().value).toBe('private term');
+    act(() => vaultKeyManager.lock());
+    expect(search().value).toBe('');
+  });
+
+  it('happens, without saving the pending edit, when another tab erases the vault', async () => {
+    await start();
+    type('A2');
+    h.local.clear();
+    const otherTab = new BroadcastChannel('ownnotes-vault-erased');
+    otherTab.postMessage('erased');
+    await wait(450);
+    otherTab.close();
+
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+    expect(h.local.size).toBe(0);
+  });
+});
+
+describe('purge that fails', () => {
+  it('locks the vault, tells the user and does not offer a new vault', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    await start();
+    h.resetError = new Error('disk failure');
+    await purge();
+    await wait(30);
+
+    expect(alert).toHaveBeenCalledWith(expect.stringContaining('disk failure'));
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+    screen.getByText('Unlock OwnNotes Vault');
+    vi.mocked(console.error).mockRestore();
   });
 });
 

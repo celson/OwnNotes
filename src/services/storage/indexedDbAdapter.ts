@@ -247,13 +247,16 @@ export class IndexedDbAdapter {
   }
 
   /**
-   * Clears all encrypted data and metadata from this device (complete purge).
+   * Clears all encrypted data and metadata from this device (complete purge). All or nothing:
+   * a failure must not leave notes without the token that tells which phrase opens them.
    */
   async resetVault(): Promise<void> {
     writeStaged({});
-    await db.records.clear();
-    await db.meta.clear();
-    await db.tombstones.clear();
+    await db.transaction('rw', db.records, db.meta, db.tombstones, async () => {
+      await db.records.clear();
+      await db.meta.clear();
+      await db.tombstones.clear();
+    });
   }
 }
 

@@ -240,4 +240,25 @@ describe('Vault Encrypted Backup Service', () => {
     await expect(importVaultBackup(file)).rejects.toThrow(/Nothing was imported/);
     expect(write).not.toHaveBeenCalled();
   });
+
+  it('stops writing when the vault is erased during an import', async () => {
+    vaultKeyManager.unlock(phraseA);
+    const key = vaultKeyManager.getKeyCopy();
+    const records = ['1', '2', '3'].map((n) =>
+      encryptNote(
+        { id: `${n.repeat(8)}-1111-4111-8111-111111111111`, title: n, body: '', tags: [], createdAt: 1, updatedAt: 1 },
+        key
+      )
+    );
+    wipe(key);
+    vi.spyOn(storageAdapter, 'getAllEncrypted').mockResolvedValue(records);
+    const file = JSON.stringify(await createVaultBackupObject());
+    const restore = vi.spyOn(storageAdapter, 'restoreRecord').mockImplementation(async () => {
+      vaultKeyManager.lock();
+      return true;
+    });
+
+    await expect(importVaultBackup(file)).rejects.toThrow(/locked during the import, after 1 notes/);
+    expect(restore).toHaveBeenCalledTimes(1);
+  });
 });

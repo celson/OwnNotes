@@ -26,13 +26,13 @@ const expectCleared = () => {
   expect(localStorage.getItem('ownnotes_supabase_anon_key')).toBe('anon');
 };
 
-const session = (token: string) =>
+const session = (token: string, expiresIn = 3600) =>
   JSON.stringify({
     access_token: token,
     refresh_token: 'refresh',
     token_type: 'bearer',
     expires_in: 3600,
-    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    expires_at: Math.floor(Date.now() / 1000) + expiresIn,
     user: { id: 'u' },
   });
 
@@ -63,6 +63,31 @@ describe('clearStoredCredentials', () => {
     await vi.waitFor(() => expect(warn).toHaveBeenCalled());
 
     expectCleared();
+  });
+
+  it('renews an expired session, without storing it, to revoke it on the server', async () => {
+    localStorage.setItem(SESSION, session('expired', -60));
+    const requests: { path: string; token: string | null }[] = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      requests.push({ path: url.pathname, token: new Headers(init.headers).get('authorization') });
+      return url.pathname.endsWith('/token')
+        ? new Response(session('renewed'), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response(null, { status: 204 });
+    });
+
+    try {
+      clearStoredCredentials();
+      expectCleared();
+      const logouts = () => requests.filter((r) => r.path.endsWith('/logout'));
+      await vi.waitFor(() => expect(logouts()).toHaveLength(1));
+      expect(logouts()[0].token).toBe('Bearer renewed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expectCleared();
+    expect(localStorage.getItem(`${SESSION}-revoke`)).toBeNull();
   });
 
   it('works with an unreadable session', () => {

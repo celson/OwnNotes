@@ -309,13 +309,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         res.invalid > 0
           ? ` ${res.invalid} could not be verified and ${res.invalid === 1 ? 'was' : 'were'} left out. Keep the backup file.`
           : '';
-      setImportStatus({
+      const status = {
         text: `Restored ${res.imported} encrypted notes.${skipped}${invalid}`,
         isWarning: res.invalid > 0,
-      });
+      };
+      setImportStatus(status);
       onReloadNotes();
-      // Notes that were left out must not go unnoticed: that message stays
-      if (res.invalid === 0) setTimeout(() => setImportStatus(null), 4000);
+      // Notes that were left out must not go unnoticed: that message stays, also when the timer of
+      // an earlier import runs out
+      if (!status.isWarning) {
+        setTimeout(() => setImportStatus((current) => (current === status ? null : current)), 4000);
+      }
     } catch (err) {
       console.error('Import error:', err);
       alert(err instanceof Error ? err.message : 'Invalid or corrupted backup file.');

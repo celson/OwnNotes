@@ -6,11 +6,13 @@
  * 2. The vault encryption key NEVER leaves the local machine.
  * 3. The vault_id is a deterministic public pseudonym derived via HKDF-SHA256,
  *    mathematically independent of the vault encryption key.
+ * 4. A live remote row only reaches local storage if it decrypts under the vault key.
  */
 
 import { getSupabaseClient, ensureAuthenticated } from './client.js';
 import { vaultKeyManager } from '../vaultKeyManager.js';
 import { storageAdapter } from '../storage/indexedDbAdapter.js';
+import { decryptNote, wipe } from '../../crypto/index.js';
 import type { EncryptedSerializedRecord, SupabaseNoteRow } from '../../crypto/types.js';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured';
@@ -18,6 +20,24 @@ export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'not_configur
 // PostgREST silently caps responses (1000 rows by default) and large request bodies can be rejected.
 const FETCH_PAGE_SIZE = 1000;
 const PUSH_CHUNK_SIZE = 500;
+
+/**
+ * Tells whether a remote record decrypts and authenticates under the active key of `vaultId`.
+ * False, without a warning, if that vault has been locked or switched away from.
+ */
+function isAuthenticRecord(record: EncryptedSerializedRecord, vaultId: string): boolean {
+  if (vaultKeyManager.getVaultId() !== vaultId) return false;
+  const key = vaultKeyManager.getKeyCopy();
+  try {
+    decryptNote(record, key);
+    return true;
+  } catch {
+    console.warn(`Rejected remote record that failed verification: ${record.id}`);
+    return false;
+  } finally {
+    wipe(key);
+  }
+}
 
 class SupabaseSyncService {
   private syncStatus: SyncStatus = 'idle';
@@ -216,7 +236,7 @@ class SupabaseSyncService {
           return;
         }
         pulled = true;
-        await storageAdapter.applyRemoteRow(r);
+        await storageAdapter.applyRemoteRow(r, (record) => isAuthenticRecord(record, vaultId));
 
         // Auto-clean any residual ciphertext/nonce on deleted tombstones in cloud.
         // updated_at is left alone: it is the deletion time that conflicts are resolved by.
@@ -380,7 +400,9 @@ class SupabaseSyncService {
                     changedLocally = true;
                   }
                 } else if (newRow && newRow.id) {
-                  changedLocally = await storageAdapter.applyRemoteRow(newRow);
+                  changedLocally = await storageAdapter.applyRemoteRow(newRow, (record) =>
+                    isAuthenticRecord(record, vaultId)
+                  );
                 }
 
                 // If immediate local persistence succeeded, notify listeners right away for instant live UI update

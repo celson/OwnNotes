@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   generatePhrase,
   isValidPhrase,
@@ -13,6 +13,9 @@ import {
   wipe,
   bytesToHex,
   encodeUtf8,
+  decodeUtf8,
+  bytesToBase64,
+  base64ToBytes,
   generateUUID,
   normalizePhrase,
   getPhraseValidationDetails,
@@ -187,5 +190,56 @@ describe('OwnNotes Crypto Core', () => {
     expect(d3.isValid).toBe(false);
     expect(d3.invalidWords).toEqual([]);
     expect(d3.hasChecksumError).toBe(true);
+  });
+});
+
+describe('record identity binding', () => {
+  const key = new Uint8Array(32).fill(7);
+  const note = (id: string): NoteItem => ({ id, title: id, body: '', tags: [], createdAt: 1, updatedAt: 2 });
+
+  it("rejects one note's ciphertext presented under another id", () => {
+    const a = encryptNote(note('a'), key);
+    const b = encryptNote(note('b'), key);
+    expect(() => decryptNote({ ...a, id: b.id }, key)).toThrow(/does not belong/);
+  });
+
+  it('puts the id inside the encrypted payload', () => {
+    const record = encryptNote(note('a'), key);
+    const plain = decryptBytes(base64ToBytes(record.ciphertext), base64ToBytes(record.nonce), key);
+    expect(JSON.parse(decodeUtf8(plain)).id).toBe('a');
+  });
+
+  it('still decrypts payloads written without an id', () => {
+    const { ciphertext, nonce } = encryptBytes(encodeUtf8(JSON.stringify({ title: 'old', body: 'b' })), key);
+    const record = {
+      id: 'a',
+      nonce: bytesToBase64(nonce),
+      ciphertext: bytesToBase64(ciphertext),
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    expect(decryptNote(record, key)).toMatchObject({ id: 'a', title: 'old', body: 'b' });
+  });
+});
+
+describe('generateUUID without crypto.randomUUID', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([0x00, 0xff])('sets the v4 version and variant bits over CSPRNG bytes filled with %s', (fill) => {
+    vi.stubGlobal('crypto', { getRandomValues: (bytes: Uint8Array) => bytes.fill(fill) });
+    const random = vi.spyOn(Math, 'random');
+
+    expect(generateUUID()).toBe(
+      fill === 0 ? '00000000-0000-4000-8000-000000000000' : 'ffffffff-ffff-4fff-bfff-ffffffffffff'
+    );
+    expect(random).not.toHaveBeenCalled();
+  });
+
+  it('throws when there is no CSPRNG', () => {
+    vi.stubGlobal('crypto', undefined);
+    expect(() => generateUUID()).toThrow(/random number generator/);
   });
 });

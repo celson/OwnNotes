@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { vaultKeyManager } from '../src/services/vaultKeyManager.js';
 import { generatePhrase } from '../src/crypto/mnemonic.js';
-import { encryptNote, wipe } from '../src/crypto/index.js';
+import { encryptNote, encryptBytes, bytesToBase64, encodeUtf8, wipe } from '../src/crypto/index.js';
 import {
   createVaultBackupObject,
   validateBackupFile,
+  importVaultBackup,
   type VaultBackupFileV2,
   type VaultBackupFileV1,
 } from '../src/services/backup.js';
@@ -177,5 +178,42 @@ describe('Vault Encrypted Backup Service', () => {
     vaultKeyManager.unlock(phraseA);
 
     expect(() => validateBackupFile(legacyBackup)).toThrow(/cannot be decrypted with the active vault key/);
+  });
+
+  const encrypted = (id: string, updatedAt: number) => {
+    const key = vaultKeyManager.getKeyCopy();
+    const record = encryptNote({ id, title: id, body: '', tags: [], createdAt: 1, updatedAt }, key);
+    wipe(key);
+    return record;
+  };
+
+  it.each([
+    ['garbage', () => ({ ...encrypted('b', 9999), ciphertext: btoa('x'.repeat(48)) })],
+    ["another note's ciphertext", () => ({ ...encrypted('other', 9999), id: 'b' })],
+    ['a record with no ciphertext', () => ({ ...encrypted('b', 9999), ciphertext: '' })],
+  ])('imports nothing from a v2 backup relabelled as v1 that holds %s', async (_name, forge) => {
+    vaultKeyManager.unlock(phraseA);
+    vi.spyOn(storageAdapter, 'getAllEncrypted').mockResolvedValue([encrypted('a', 10), encrypted('b', 10)]);
+    const backup = await createVaultBackupObject();
+    const write = vi.spyOn(storageAdapter, 'restoreRecord').mockResolvedValue(true);
+    const forged = JSON.stringify({ ...backup, version: 1, records: [backup.records[0], forge()] });
+
+    await expect(importVaultBackup(forged)).rejects.toThrow(/Nothing was imported/);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('imports every record of a legitimate v1 backup, without version or bound ids', async () => {
+    vaultKeyManager.unlock(phraseA);
+    const key = vaultKeyManager.getKeyCopy();
+    const records = ['a', 'b'].map((id) => {
+      const { nonce, ciphertext } = encryptBytes(encodeUtf8(JSON.stringify({ title: id, body: '' })), key);
+      return { id, nonce: bytesToBase64(nonce), ciphertext: bytesToBase64(ciphertext), createdAt: 1, updatedAt: 2 };
+    });
+    wipe(key);
+    vi.spyOn(storageAdapter, 'restoreRecord').mockResolvedValue(true);
+
+    const file = JSON.stringify({ format: 'ownnotes-vault-backup', records });
+
+    expect(await importVaultBackup(file)).toEqual({ imported: 2, skipped: 0, version: 1 });
   });
 });

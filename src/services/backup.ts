@@ -150,19 +150,18 @@ export function validateBackupFile(backup: Partial<VaultBackupFile>): { records:
     return { records: v2.records, version: 2 };
   }
 
-  // Version 1 / legacy format: test decrypt first record if present
-  if (backup.records.length > 0) {
-    const testRecord = backup.records[0];
-    if (testRecord.ciphertext && testRecord.nonce) {
-      const key = vaultKeyManager.getKeyCopy();
-      try {
-        decryptNote(testRecord, key);
-      } catch {
-        throw new Error('Legacy backup records cannot be decrypted with the active vault key.');
-      } finally {
-        wipe(key);
-      }
+  // Version 1 / legacy format has no HMAC, so every record has to authenticate on its own
+  const key = vaultKeyManager.getKeyCopy();
+  try {
+    for (const record of backup.records) {
+      decryptNote(record, key);
     }
+  } catch {
+    throw new Error(
+      'Legacy backup records cannot be decrypted with the active vault key. Nothing was imported.'
+    );
+  } finally {
+    wipe(key);
   }
 
   return { records: backup.records, version: 1 };

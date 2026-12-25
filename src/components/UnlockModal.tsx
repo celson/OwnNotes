@@ -358,9 +358,11 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
       setErrorMessage(null);
       const res = await biometricService.unlockWithBiometrics();
       if (!res.success || !res.phrase) {
-        if (res.error && !res.error.toLowerCase().includes('cancel')) {
+        if (res.error && !res.cancelled) {
           setErrorMessage(res.error);
         }
+        // The credential may be gone for good, for example after a new fingerprint was enrolled
+        setBiometricEnabled(await biometricService.isEnabled());
         return;
       }
 

@@ -314,6 +314,24 @@ describe('trash and permanent delete', () => {
   });
 });
 
+describe('purge credentials', () => {
+  it('removes the GitHub token and the Supabase session but keeps the configuration', async () => {
+    localStorage.setItem('ownnotes_github_token', 'token');
+    localStorage.setItem('ownnotes-supabase-auth', '{}');
+    localStorage.setItem('ownnotes_supabase_url', 'https://example.invalid');
+    await start();
+
+    await purge();
+    await wait(30);
+
+    expect(localStorage.getItem('ownnotes_github_token')).toBeNull();
+    expect(localStorage.getItem('ownnotes-supabase-auth')).toBeNull();
+    expect(localStorage.getItem('ownnotes_supabase_url')).toBe('https://example.invalid');
+    expect(h.local.size).toBe(0);
+    localStorage.clear();
+  });
+});
+
 describe('purge with a pending edit', () => {
   it('does not write notes back into a purged vault', async () => {
     await start();

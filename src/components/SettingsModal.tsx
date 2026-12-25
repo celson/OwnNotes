@@ -206,6 +206,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (active) {
         setIsBiometricHardwareAvailable(avail.canEnable || (avail.isAvailable && enabled));
         setIsBiometricActive(enabled);
+        // This component stays mounted, so a purged token would otherwise linger in the field
+        setGithubTokenInput(getStoredGitHubToken());
       }
     })();
     return () => {
@@ -245,18 +247,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const keys = deriveAllKeys(seed);
       wipe(seed);
 
+      // Only the verifier key is needed here
+      wipe(keys.vaultKey);
+      wipe(keys.backupKey);
+
       const storedToken = await storageAdapter.getVerifierToken();
-      if (storedToken) {
-        const matches = checkVerifierToken(keys.verifierKey, storedToken);
-        wipe(keys.vaultKey);
-        wipe(keys.backupKey);
-        if (!matches) {
-          setBiometricMessage({ type: 'error', text: 'A frase digitada não corresponde ao cofre atualmente aberto.' });
-          return;
-        }
-      } else {
-        wipe(keys.vaultKey);
-        wipe(keys.backupKey);
+      const matches = !storedToken || checkVerifierToken(keys.verifierKey, storedToken);
+      wipe(keys.verifierKey);
+      if (!matches) {
+        setBiometricMessage({ type: 'error', text: 'A frase digitada não corresponde ao cofre atualmente aberto.' });
+        return;
       }
 
       // Prompt biometrics & save to native Keystore

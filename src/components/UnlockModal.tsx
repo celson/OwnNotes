@@ -22,6 +22,8 @@ import {
   isBip39Word,
 } from '../crypto/mnemonic.js';
 import { checkVerifierToken, createVerifierToken } from '../crypto/kdf.js';
+import { wipe } from '../crypto/utils.js';
+import { clearStoredCredentials } from '../services/credentials.js';
 import { vaultKeyManager } from '../services/vaultKeyManager.js';
 import { storageAdapter } from '../services/storage/indexedDbAdapter.js';
 import { biometricService } from '../services/biometricService.js';
@@ -263,10 +265,11 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
       return;
     }
 
+    let verifierKey: Uint8Array | undefined;
     try {
       setIsUnlocking(true);
       // Derive keys in volatile memory
-      const { verifierKey } = vaultKeyManager.unlock(cleanPhrase);
+      ({ verifierKey } = vaultKeyManager.unlock(cleanPhrase));
 
       // Check against stored vault challenge token
       const storedToken = await storageAdapter.getVerifierToken();
@@ -302,6 +305,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
       vaultKeyManager.lock();
       setErrorMessage('Failed to unlock vault. Please verify your recovery phrase.');
     } finally {
+      wipe(verifierKey);
       setIsUnlocking(false);
     }
   };
@@ -313,6 +317,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
       await storageAdapter.resetVault();
       const { verifierKey } = vaultKeyManager.unlock(cleanPhrase);
       const token = createVerifierToken(verifierKey);
+      wipe(verifierKey);
       await storageAdapter.initVault(token);
       onUnlocked();
     } catch (err) {
@@ -327,6 +332,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
   const handlePurgeVault = async () => {
     await storageAdapter.resetVault();
     vaultKeyManager.lock();
+    await clearStoredCredentials();
     setShowPurgeConfirm(false);
     setVaultMismatch(false);
     handleClear();
@@ -368,13 +374,12 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
 
       const { verifierKey } = vaultKeyManager.unlock(res.phrase);
       const storedToken = await storageAdapter.getVerifierToken();
-      if (storedToken) {
-        const matches = checkVerifierToken(verifierKey, storedToken);
-        if (!matches) {
-          vaultKeyManager.lock();
-          setErrorMessage('A chave biométrica armazenada não corresponde ao cofre local.');
-          return;
-        }
+      const matches = !storedToken || checkVerifierToken(verifierKey, storedToken);
+      wipe(verifierKey);
+      if (!matches) {
+        vaultKeyManager.lock();
+        setErrorMessage('A chave biométrica armazenada não corresponde ao cofre local.');
+        return;
       }
 
       onUnlocked();

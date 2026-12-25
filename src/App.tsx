@@ -5,6 +5,7 @@ import { encryptNote, decryptNote, wipe, generateUUID } from './crypto/index.js'
 import type { NoteItem } from './crypto/types.js';
 import { supabaseSync, isSupabaseConfigured, type SyncStatus } from './services/supabase/index.js';
 import { biometricService } from './services/biometricService.js';
+import { clearStoredCredentials } from './services/credentials.js';
 
 import { SecurityHeader } from './components/SecurityHeader.js';
 import { Sidebar, type FilterType } from './components/Sidebar.js';
@@ -449,13 +450,15 @@ Enjoy private note taking!
       await Promise.all(runningFor(writesRef.current));
       await biometricService.disableBiometrics();
       await storageAdapter.resetVault();
+      // Set before locking, so no other dialog shows while the sign-out is awaited
+      setShowCreateModal(true);
+      setIsSettingsOpen(false);
       vaultKeyManager.lock();
+      await clearStoredCredentials();
     } finally {
       isPurgingRef.current = false;
     }
     setHasExistingVault(false);
-    setShowCreateModal(true);
-    setIsSettingsOpen(false);
   };
 
   const handleChangeAutoLockMinutes = (mins: number) => {

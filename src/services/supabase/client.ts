@@ -5,6 +5,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseConfig } from './config.js';
 
+export const SUPABASE_AUTH_STORAGE_KEY = 'ownnotes-supabase-auth';
+
 let cachedClient: SupabaseClient | null = null;
 let lastUsedUrl = '';
 let lastUsedKey = '';
@@ -29,7 +31,7 @@ export function getSupabaseClient(): SupabaseClient | null {
         // it only identifies this device to the `vault_owners` ownership check.
         persistSession: true,
         autoRefreshToken: true,
-        storageKey: 'ownnotes-supabase-auth',
+        storageKey: SUPABASE_AUTH_STORAGE_KEY,
       },
     });
     lastUsedUrl = config.url;

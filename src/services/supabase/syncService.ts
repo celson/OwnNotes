@@ -45,6 +45,7 @@ class SupabaseSyncService {
   private statusListeners = new Set<(status: SyncStatus) => void>();
   private activeChannel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>['channel']> | null = null;
   private claimedVaultId: string | null = null;
+  private claimGeneration = 0;
   private isSyncing = false;
   private syncQueued = false;
   private queuedCallbacks: (() => void)[] = [];
@@ -61,6 +62,14 @@ class SupabaseSyncService {
   ): Promise<boolean> {
     if (this.claimedVaultId === vaultId) return true;
 
+    // resetClaim() may run while a request is pending: its answer then belongs to a discarded session
+    const generation = this.claimGeneration;
+    const isStale = () => {
+      if (generation === this.claimGeneration) return false;
+      if (this.syncStatus === 'syncing') this.setStatus('idle');
+      return true;
+    };
+
     const syncProof = vaultKeyManager.getSyncProof();
     if (!syncProof) {
       this.setStatus('error', 'Vault is locked; cannot claim sync ownership.');
@@ -68,12 +77,14 @@ class SupabaseSyncService {
     }
 
     const authed = await ensureAuthenticated(client);
+    if (isStale()) return false;
     if (!authed) {
       this.setStatus('error', 'Could not establish an authenticated Supabase session.');
       return false;
     }
 
     const { error } = await client.rpc('claim_vault', { p_vault_id: vaultId, p_proof: syncProof });
+    if (isStale()) return false;
     if (error) {
       console.error('claim_vault RPC failed:', error);
       this.setStatus('error', `Vault ownership claim failed: ${error.message}`);
@@ -483,6 +494,7 @@ class SupabaseSyncService {
    * re-claims against the (possibly different) vault/project.
    */
   public resetClaim(): void {
+    this.claimGeneration++;
     this.claimedVaultId = null;
   }
 }

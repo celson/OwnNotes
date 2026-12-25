@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   offline: false,
   pushSizes: [] as number[],
   onPage: null as null | (() => Promise<void> | void),
+  onClaim: null as null | (() => Promise<void> | void),
+  claims: 0,
   realtime: null as null | ((payload: any) => Promise<void>),
 }));
 
@@ -56,7 +58,11 @@ vi.mock('../src/services/supabase/client.js', () => {
     subscribe: () => channel,
   };
   const client = {
-    rpc: async () => ({ error: null }),
+    rpc: async () => {
+      h.claims++;
+      await h.onClaim?.();
+      return { error: null };
+    },
     from: () => query(),
     channel: () => channel,
     removeChannel: () => {},
@@ -105,12 +111,28 @@ const deletePermanently = async (id: string) => {
 beforeEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   vi.restoreAllMocks();
-  Object.assign(h, { cap: 1000, pages: 0, failPage: null, pushFail: false, offline: false, onPage: null, realtime: null });
+  Object.assign(h, { cap: 1000, pages: 0, failPage: null, pushFail: false, offline: false, onPage: null, onClaim: null, claims: 0, realtime: null });
   h.remote.clear();
   h.pushSizes.length = 0;
   await storageAdapter.resetVault();
   vaultKeyManager.unlock(generatePhrase());
   supabaseSync.resetClaim();
+});
+
+describe('vault claim', () => {
+  it('does not trust a claim that was reset while its request was pending', async () => {
+    h.onClaim = () => {
+      h.onClaim = null;
+      supabaseSync.resetClaim();
+    };
+    await supabaseSync.syncAll();
+    expect(h.pages).toBe(0);
+    expect(supabaseSync.getStatus()).toBe('idle');
+
+    await supabaseSync.syncAll();
+    expect(h.claims).toBe(2);
+    expect(supabaseSync.getStatus()).toBe('synced');
+  });
 });
 
 describe('permanent delete', () => {
@@ -432,7 +454,7 @@ describe('backup import', () => {
 
     const result = await importVaultBackup(backup);
 
-    expect(result).toEqual({ imported: 1, skipped: 2, version: 2 });
+    expect(result).toEqual({ imported: 1, skipped: 2, invalid: 0, version: 2 });
     expect((await local('newer'))?.updatedAt).toBe(99);
     expect((await local('gone'))?.updatedAt).toBe(10);
   });

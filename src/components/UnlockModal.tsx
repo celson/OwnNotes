@@ -336,7 +336,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
     vaultKeyManager.lock();
     await biometricService.disableBiometrics();
     setBiometricEnabled(false);
-    await clearStoredCredentials();
+    clearStoredCredentials();
     setShowPurgeConfirm(false);
     setVaultMismatch(false);
     handleClear();
@@ -363,6 +363,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
   }, []);
 
   const triggerBiometricUnlock = async () => {
+    let verifierKey: Uint8Array | undefined;
     try {
       setIsUnlocking(true);
       setErrorMessage(null);
@@ -376,10 +377,9 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
         return;
       }
 
-      const { verifierKey } = vaultKeyManager.unlock(res.phrase);
+      ({ verifierKey } = vaultKeyManager.unlock(res.phrase));
       const storedToken = await storageAdapter.getVerifierToken();
       const matches = !storedToken || checkVerifierToken(verifierKey, storedToken);
-      wipe(verifierKey);
       if (!matches) {
         vaultKeyManager.lock();
         setErrorMessage('A chave biométrica armazenada não corresponde ao cofre local.');
@@ -395,6 +395,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
         setErrorMessage('Falha no desbloqueio por biometria.');
       }
     } finally {
+      wipe(verifierKey);
       setIsUnlocking(false);
     }
   };

@@ -20,7 +20,7 @@ OwnNotes is built around one fundamental rule: **the user is the sole custodian 
 
 ### What OwnNotes Cannot Protect Against
 - **A Malicious or Compromised Sync Server**: It cannot read your notes or forge new content, but timestamps and deletion markers are not authenticated. It can replay an older version of a note with a newer date (rollback), delete notes, or withhold changes. Notes last saved by versions that did not put the ID in the payload can still be swapped with one another.
-- **Edited Legacy Backups**: v1 backup files carry no signature. Every note in them must authenticate, but someone able to edit the file can still change dates, drop notes, or substitute an older version of a note. Keep backups in the signed v2 format.
+- **Edited Legacy Backups**: v1 backup files carry no signature. A note that does not authenticate is left out of the import and counted, but someone able to edit the file can still change dates, drop notes, or substitute an older version of a note. Keep backups in the signed v2 format.
 - **Compromised Operating System / Keyloggers**: If malware or spyware runs on your device, it can monitor keystrokes while you type your 12-word phrase or capture the screen while decrypted notes are rendered.
 - **Lost Phrase**: Because OwnNotes does not store your keys and has no backdoor, losing your 12-word phrase means permanent data loss. There is no password reset mechanism.
 - **Physical Access while Unlocked**: If an attacker gains physical access to your device while the vault is active, they can view notes until the auto-lock timer engages.

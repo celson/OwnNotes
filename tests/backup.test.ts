@@ -191,15 +191,15 @@ describe('Vault Encrypted Backup Service', () => {
     ['garbage', () => ({ ...encrypted('b', 9999), ciphertext: btoa('x'.repeat(48)) })],
     ["another note's ciphertext", () => ({ ...encrypted('other', 9999), id: 'b' })],
     ['a record with no ciphertext', () => ({ ...encrypted('b', 9999), ciphertext: '' })],
-  ])('imports nothing from a v2 backup relabelled as v1 that holds %s', async (_name, forge) => {
+  ])('imports only the authentic notes of a v2 backup relabelled as v1 that holds %s', async (_name, forge) => {
     vaultKeyManager.unlock(phraseA);
     vi.spyOn(storageAdapter, 'getAllEncrypted').mockResolvedValue([encrypted('a', 10), encrypted('b', 10)]);
     const backup = await createVaultBackupObject();
     const write = vi.spyOn(storageAdapter, 'restoreRecord').mockResolvedValue(true);
     const forged = JSON.stringify({ ...backup, version: 1, records: [backup.records[0], forge()] });
 
-    await expect(importVaultBackup(forged)).rejects.toThrow(/Nothing was imported/);
-    expect(write).not.toHaveBeenCalled();
+    expect(await importVaultBackup(forged)).toEqual({ imported: 1, skipped: 0, invalid: 1, version: 1 });
+    expect(write.mock.calls).toEqual([[backup.records[0]]]);
   });
 
   it('imports every record of a legitimate v1 backup, without version or bound ids', async () => {
@@ -214,6 +214,30 @@ describe('Vault Encrypted Backup Service', () => {
 
     const file = JSON.stringify({ format: 'ownnotes-vault-backup', records });
 
-    expect(await importVaultBackup(file)).toEqual({ imported: 2, skipped: 0, version: 1 });
+    expect(await importVaultBackup(file)).toEqual({ imported: 2, skipped: 0, invalid: 0, version: 1 });
+  });
+
+  it('counts notes that are already up to date apart from damaged ones', async () => {
+    vaultKeyManager.unlock(phraseA);
+    vi.spyOn(storageAdapter, 'restoreRecord').mockResolvedValue(false);
+    const damaged = { ...encrypted('b', 1), nonce: '' };
+    const file = JSON.stringify({
+      format: 'ownnotes-vault-backup',
+      records: [damaged, encrypted('a', 1), null],
+    });
+
+    expect(await importVaultBackup(file)).toEqual({ imported: 0, skipped: 1, invalid: 2, version: 1 });
+  });
+
+  it('imports nothing if no note of a v1 backup is authentic', async () => {
+    vaultKeyManager.unlock(phraseA);
+    const write = vi.spyOn(storageAdapter, 'restoreRecord').mockResolvedValue(true);
+    const file = JSON.stringify({
+      format: 'ownnotes-vault-backup',
+      records: [{ ...encrypted('a', 1), ciphertext: '' }],
+    });
+
+    await expect(importVaultBackup(file)).rejects.toThrow(/Nothing was imported/);
+    expect(write).not.toHaveBeenCalled();
   });
 });

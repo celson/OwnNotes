@@ -332,6 +332,27 @@ describe('purge credentials', () => {
   });
 });
 
+describe('a vault opened right after a purge', () => {
+  it('stores its notes even while the server has not answered the sign-out', async () => {
+    h.cloud = true;
+    localStorage.setItem('ownnotes-supabase-auth', JSON.stringify({ access_token: 'token' }));
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    await start();
+    await purge();
+    await wait(30);
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+
+    act(() => void vaultKeyManager.unlock(generatePhrase()));
+    await wait(50);
+    const before = h.local.size;
+    click('New Encrypted Note');
+    await wait(50);
+
+    expect(h.local.size).toBe(before + 1);
+    localStorage.clear();
+  });
+});
+
 describe('purge with a pending edit', () => {
   it('does not write notes back into a purged vault', async () => {
     await start();

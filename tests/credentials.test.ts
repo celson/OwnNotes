@@ -26,37 +26,77 @@ const expectCleared = () => {
   expect(localStorage.getItem('ownnotes_supabase_anon_key')).toBe('anon');
 };
 
+const session = (token: string) =>
+  JSON.stringify({
+    access_token: token,
+    refresh_token: 'refresh',
+    token_type: 'bearer',
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    user: { id: 'u' },
+  });
+
 describe('clearStoredCredentials', () => {
-  it('signs out locally and resets the claim and client', async () => {
+  it('has removed everything local when it returns, and revokes the session on the server', () => {
+    localStorage.setItem(SESSION, session('old-token'));
     const client = getSupabaseClient()!;
-    const signOut = vi.spyOn(client.auth, 'signOut').mockResolvedValue({ error: null });
+    const revoke = vi.spyOn(client.auth.admin, 'signOut').mockReturnValue(new Promise(() => {}));
     const resetClaim = vi.spyOn(supabaseSync, 'resetClaim');
 
-    await clearStoredCredentials();
+    clearStoredCredentials();
 
-    expect(signOut).toHaveBeenCalledWith({ scope: 'local' });
+    expectCleared();
+    expect(revoke).toHaveBeenCalledWith('old-token', 'local');
     expect(resetClaim).toHaveBeenCalled();
     expect(getSupabaseClient()).not.toBe(client);
+  });
+
+  it.each([
+    ['the server cannot be reached', () => Promise.reject(new Error('offline'))],
+    ['the server refuses', () => Promise.resolve({ data: null, error: { message: 'no' } as never })],
+  ])('only warns when %s', async (_name, answer) => {
+    localStorage.setItem(SESSION, session('old-token'));
+    vi.spyOn(getSupabaseClient()!.auth.admin, 'signOut').mockImplementation(answer);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    clearStoredCredentials();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+
     expectCleared();
   });
 
-  it('removes the session when signing out fails', async () => {
-    vi.spyOn(getSupabaseClient()!.auth, 'signOut').mockRejectedValue(new Error('offline'));
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('works with an unreadable session', () => {
+    localStorage.setItem(SESSION, 'not json');
+    clearStoredCredentials();
+    expectCleared();
+  });
 
-    await clearStoredCredentials();
+  it('does not let a sign-in that was already running store a session', async () => {
+    localStorage.removeItem(SESSION);
+    let answer!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    const signIn = getSupabaseClient()!.auth.signInAnonymously();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+
+    clearStoredCredentials();
+    answer(new Response(session('late'), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await signIn;
+    vi.unstubAllGlobals();
 
     expectCleared();
   });
 
-  it('does not wait forever for an unreachable server', async () => {
-    vi.spyOn(getSupabaseClient()!.auth, 'signOut').mockReturnValue(new Promise(() => {}));
-    vi.useFakeTimers();
+  it('keeps the old client away from the session of the next one', async () => {
+    localStorage.setItem(SESSION, session('old-token'));
+    const old = getSupabaseClient()!;
+    vi.spyOn(old.auth.admin, 'signOut').mockResolvedValue({ data: null, error: null });
+    clearStoredCredentials();
 
-    const done = clearStoredCredentials();
-    await vi.advanceTimersByTimeAsync(3000);
-    await done;
+    localStorage.setItem(SESSION, session('new-token'));
+    await old.auth.signOut({ scope: 'local' });
 
-    expectCleared();
+    expect((await old.auth.getSession()).data.session).toBeNull();
+    expect((await getSupabaseClient()!.auth.getSession()).data.session?.access_token).toBe('new-token');
   });
 });

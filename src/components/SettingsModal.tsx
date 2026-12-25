@@ -167,7 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncStatusChange,
 }) => {
   const [activeTab, setActiveTab] = useState<'security' | 'supabase'>('security');
-  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<{ text: string; isWarning: boolean } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [purgeCloud, setPurgeCloud] = useState(false);
@@ -251,9 +251,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       wipe(keys.vaultKey);
       wipe(keys.backupKey);
 
-      const storedToken = await storageAdapter.getVerifierToken();
-      const matches = !storedToken || checkVerifierToken(keys.verifierKey, storedToken);
-      wipe(keys.verifierKey);
+      let matches: boolean;
+      try {
+        const storedToken = await storageAdapter.getVerifierToken();
+        matches = !storedToken || checkVerifierToken(keys.verifierKey, storedToken);
+      } finally {
+        wipe(keys.verifierKey);
+      }
       if (!matches) {
         setBiometricMessage({ type: 'error', text: 'A frase digitada não corresponde ao cofre atualmente aberto.' });
         return;
@@ -300,10 +304,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const text = await file.text();
       const res = await importVaultBackup(text);
-      const skipped = res.skipped > 0 ? ` Skipped ${res.skipped} (already up to date or invalid).` : '';
-      setImportStatus(`Successfully restored ${res.imported} encrypted notes.${skipped}`);
+      const skipped = res.skipped > 0 ? ` Skipped ${res.skipped} (already up to date).` : '';
+      const invalid =
+        res.invalid > 0
+          ? ` ${res.invalid} could not be verified and ${res.invalid === 1 ? 'was' : 'were'} left out. Keep the backup file.`
+          : '';
+      setImportStatus({
+        text: `Restored ${res.imported} encrypted notes.${skipped}${invalid}`,
+        isWarning: res.invalid > 0,
+      });
       onReloadNotes();
-      setTimeout(() => setImportStatus(null), 4000);
+      // Notes that were left out must not go unnoticed: that message stays
+      if (res.invalid === 0) setTimeout(() => setImportStatus(null), 4000);
     } catch (err) {
       console.error('Import error:', err);
       alert(err instanceof Error ? err.message : 'Invalid or corrupted backup file.');
@@ -587,9 +599,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
 
               {importStatus && (
-                <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 p-2.5 rounded-lg mb-3 flex items-center gap-2">
-                  <CheckCircle className="w-4 h-4 text-emerald-400" />
-                  <span>{importStatus}</span>
+                <div className={`p-2.5 rounded-lg mb-3 flex items-center gap-2 border ${
+                  importStatus.isWarning
+                    ? 'bg-amber-500/10 border-amber-500/20 text-amber-300'
+                    : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                }`}>
+                  {importStatus.isWarning ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                  )}
+                  <span>{importStatus.text}</span>
                 </div>
               )}
 

@@ -3,7 +3,7 @@
 > **Zero-knowledge encrypted notes for Web (PWA), Android and Desktop.**
 > Your 12-word BIP-39 phrase is your identity and your key. There are no accounts, no passwords and no password reset.
 
-Current version: **0.5.14**
+Current version: **0.5.15**
 
 ---
 
@@ -14,7 +14,7 @@ Current version: **0.5.14**
 - **Everything sealed at rest**: titles, bodies, tags and flags (pinned, favorite, trashed) are encrypted together into one ciphertext per note. Only the note ID, nonce and timestamps are stored outside it.
 - **In-memory keys**: derived keys live only in JavaScript memory while the vault is unlocked and are zeroed (`fill(0)`) on lock.
 - **Auto-lock**: locks after 1, 5, 15 (default), 30 or 60 minutes of inactivity, on manual lock, and when the page is closed or unloaded (`beforeunload` / `pagehide`).
-- **Biometric unlock (Android only, opt-in)**: stores the phrase in the device's hardware-backed keystore, protected by a biometric prompt. Turning it off deletes the stored credential.
+- **Biometric unlock (Android only, opt-in)**: stores the phrase in the device's hardware-backed keystore, under a key that only a strong biometric check can use. Enrolling a new fingerprint or face destroys that key, so keep your 12 words: you need them to unlock and turn it on again. Turning it off deletes the stored credential.
 
 ### Editor
 - Rich-text Markdown editor built on [TipTap](https://tiptap.dev), with a toggle to edit the raw Markdown source.

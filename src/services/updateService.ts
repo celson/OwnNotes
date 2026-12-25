@@ -2,7 +2,7 @@
  * Update Service: In-App Version Checking via GitHub Releases API.
  */
 
-export const APP_VERSION = '0.5.14';
+export const APP_VERSION = '0.5.15';
 
 const GITHUB_REPO = 'celson/OwnNotes';
 const GITHUB_TOKEN_STORAGE_KEY = 'ownnotes_github_token';

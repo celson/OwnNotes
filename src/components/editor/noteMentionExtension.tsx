@@ -67,63 +67,70 @@ const NoteMentionView: React.FC<NodeViewProps> = ({ node, extension }) => {
   );
 };
 
-/** Markdown-it inline parser rule for [[wiki-links]] and [Title](#note:id) */
-function noteMentionMarkdownRule(state: any): boolean {
+const NOTE_LINK_PREFIX = '(#note:';
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/** Escapes the characters that could end a link label early when the note is loaded again */
+function escapeLabel(title: string): string {
+  return title.replace(/[\\`[\]<]/g, '\\$&');
+}
+
+function pushMention(state: any, id: string, title: string): void {
+  const token = state.push('html_inline', '', 0);
+  token.content = `<span data-note-mention data-note-id="${escapeHtml(id)}" data-note-title="${escapeHtml(title)}">📄 ${escapeHtml(title)}</span>`;
+}
+
+/**
+ * Markdown-it inline parser rule for [[wiki-links]] and [Title](#note:id).
+ * In `silent` mode markdown-it only asks where the syntax ends: nothing may be pushed.
+ */
+function noteMentionMarkdownRule(state: any, silent: boolean): boolean {
   const { src, pos, posMax } = state;
 
+  if (src.charCodeAt(pos) !== 0x5b) return false;
+  // Guard against images: ![[image.png]] and ![alt](#note:id)
+  if (pos > 0 && src.charCodeAt(pos - 1) === 0x21) return false;
+
   // 1. Check for [[Target]] or [[Target|Label]]
-  if (src.charCodeAt(pos) === 0x5b && src.charCodeAt(pos + 1) === 0x5b) {
-    if (pos > 0 && src.charCodeAt(pos - 1) === 0x21) {
-      // Guard against image embed ![[image.png]]
-      return false;
-    }
-
+  if (src.charCodeAt(pos + 1) === 0x5b) {
     const closeIdx = src.indexOf(']]', pos + 2);
-    if (closeIdx < 0 || closeIdx > posMax) return false;
+    const inner = closeIdx >= 0 && closeIdx + 2 <= posMax ? src.slice(pos + 2, closeIdx).trim() : '';
+    // "[[a] b](#note:id)" is a link whose title has brackets, not a wiki-link
+    if (inner && !src.startsWith(NOTE_LINK_PREFIX, closeIdx + 2)) {
+      const pipeIdx = inner.indexOf('|');
+      const target = pipeIdx >= 0 ? inner.slice(0, pipeIdx).trim() : inner;
+      const label = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : null;
 
-    const inner = src.slice(pos + 2, closeIdx).trim();
-    if (!inner) return false;
-
-    const pipeIdx = inner.indexOf('|');
-    const target = pipeIdx >= 0 ? inner.slice(0, pipeIdx).trim() : inner;
-    const label = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : null;
-    const displayTitle = label || target;
-
-    const token = state.push('html_inline', '', 0);
-    const esc = (s: string) => s.replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    token.content = `<span data-note-mention data-note-id="" data-note-title="${esc(displayTitle)}">📄 ${esc(displayTitle)}</span>`;
-
-    state.pos = closeIdx + 2;
-    return true;
-  }
-
-  // 2. Check for [Title](#note:id)
-  if (src.charCodeAt(pos) === 0x5b) {
-    if (pos > 0 && src.charCodeAt(pos - 1) === 0x21) {
-      // Guard against image ![alt](#note:id)
-      return false;
-    }
-
-    const closeBracket = src.indexOf(']', pos + 1);
-    if (closeBracket < 0 || closeBracket > posMax) return false;
-
-    if (src.slice(closeBracket + 1, closeBracket + 8) === '(#note:') {
-      const closeParen = src.indexOf(')', closeBracket + 8);
-      if (closeParen < 0 || closeParen > posMax) return false;
-
-      const title = src.slice(pos + 1, closeBracket).trim() || 'Untitled Note';
-      const noteId = src.slice(closeBracket + 8, closeParen).trim();
-
-      const token = state.push('html_inline', '', 0);
-      const esc = (s: string) => s.replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      token.content = `<span data-note-mention data-note-id="${esc(noteId)}" data-note-title="${esc(title)}">📄 ${esc(title)}</span>`;
-
-      state.pos = closeParen + 1;
+      if (!silent) pushMention(state, '', label || target);
+      state.pos = closeIdx + 2;
       return true;
     }
   }
 
-  return false;
+  // 2. Check for [Title](#note:id)
+  // Cheap check first: parsing the label of every bracket would be wasted work
+  if (src.indexOf(NOTE_LINK_PREFIX, pos) < 0) return false;
+
+  const labelEnd = state.md.helpers.parseLinkLabel(state, pos);
+  if (labelEnd < 0 || !src.startsWith(NOTE_LINK_PREFIX, labelEnd + 1)) return false;
+
+  const idStart = labelEnd + 1 + NOTE_LINK_PREFIX.length;
+  const closeParen = src.indexOf(')', idStart);
+  if (closeParen < 0 || closeParen >= posMax) return false;
+
+  if (!silent) {
+    const title = src.slice(pos + 1, labelEnd).replace(/\\([\\`[\]<])/g, '$1').trim();
+    pushMention(state, src.slice(idStart, closeParen).trim(), title || 'Untitled Note');
+  }
+  state.pos = closeParen + 1;
+  return true;
 }
 
 export const NoteMention = Node.create<NoteMentionOptions>({
@@ -304,14 +311,15 @@ export const NoteMention = Node.create<NoteMentionOptions>({
           const id = node.attrs.id;
           const title = node.attrs.title || 'Untitled Note';
           if (id) {
-            state.write(`[${title}](#note:${id})`);
+            state.write(`[${escapeLabel(title)}](#note:${id})`);
           } else {
             state.write(`[[${title}]]`);
           }
         },
         parse: {
           setup(markdownit: any) {
-            markdownit.inline.ruler.push('note_mention', noteMentionMarkdownRule);
+            // Before 'link', which would otherwise claim [Title](#note:id) as an ordinary link
+            markdownit.inline.ruler.before('link', 'note_mention', noteMentionMarkdownRule);
           },
         },
       },

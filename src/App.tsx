@@ -4,8 +4,7 @@ import { storageAdapter } from './services/storage/indexedDbAdapter.js';
 import { encryptNote, decryptNote, wipe, generateUUID } from './crypto/index.js';
 import type { NoteItem } from './crypto/types.js';
 import { supabaseSync, isSupabaseConfigured, type SyncStatus } from './services/supabase/index.js';
-import { biometricService } from './services/biometricService.js';
-import { clearStoredCredentials } from './services/credentials.js';
+import { eraseLocalVault } from './services/eraseVault.js';
 
 import { SecurityHeader } from './components/SecurityHeader.js';
 import { Sidebar, type FilterType } from './components/Sidebar.js';
@@ -158,6 +157,8 @@ export const App: React.FC = () => {
     const unregLock = vaultKeyManager.onLock(() => {
       discardPendingSaves();
       setIsUnlocked(false);
+      // Settings would stay on top of the unlock screen, with whatever was typed there
+      setIsSettingsOpen(false);
       // Evict decrypted plaintext from React state immediately
       localChangesRef.current.clear();
       commitNotes(() => []);
@@ -448,10 +449,14 @@ Enjoy private note taking!
     try {
       discardPendingSaves();
       await Promise.all(runningFor(writesRef.current));
-      await biometricService.disableBiometrics();
-      await storageAdapter.resetVault();
-      vaultKeyManager.lock();
-      clearStoredCredentials();
+      await eraseLocalVault();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(
+        `Your notes could not be completely erased from this device (${msg}). ` +
+          'Reload the app and use "Clear Local Data" on the unlock screen to try again.'
+      );
+      return;
     } finally {
       isPurgingRef.current = false;
     }

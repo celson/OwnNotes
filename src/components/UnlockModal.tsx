@@ -20,10 +20,11 @@ import {
   getPhraseValidationDetails,
   extractWords,
   isBip39Word,
+  phraseToSeed,
 } from '../crypto/mnemonic.js';
-import { checkVerifierToken, createVerifierToken } from '../crypto/kdf.js';
+import { checkVerifierToken, createVerifierToken, deriveVerifierKey } from '../crypto/kdf.js';
 import { wipe } from '../crypto/utils.js';
-import { clearStoredCredentials } from '../services/credentials.js';
+import { eraseLocalVault } from '../services/eraseVault.js';
 import { vaultKeyManager } from '../services/vaultKeyManager.js';
 import { storageAdapter } from '../services/storage/indexedDbAdapter.js';
 import { biometricService } from '../services/biometricService.js';
@@ -268,8 +269,11 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
     let verifierKey: Uint8Array | undefined;
     try {
       setIsUnlocking(true);
-      // Derive keys in volatile memory
-      ({ verifierKey } = vaultKeyManager.unlock(cleanPhrase));
+      // The vault is only unlocked further down: that starts loading and syncing notes, which must
+      // not happen while the stored vault may belong to another phrase
+      const seed = phraseToSeed(cleanPhrase);
+      verifierKey = deriveVerifierKey(seed);
+      wipe(seed);
 
       // Check against stored vault challenge token
       const storedToken = await storageAdapter.getVerifierToken();
@@ -277,15 +281,18 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
       if (storedToken) {
         const matches = checkVerifierToken(verifierKey, storedToken);
         if (!matches) {
+          // A save cut short by closing the app is a note too
+          await storageAdapter.recoverStagedRecords();
           const existingRecords = await storageAdapter.getAllEncrypted();
           if (existingRecords.length === 0) {
             // Local vault has no notes (orphan token from previous test/session)
             // Re-initialize seamlessly with the valid phrase!
+            await eraseLocalVault();
+            setBiometricEnabled(false);
             const token = createVerifierToken(verifierKey);
             await storageAdapter.initVault(token);
           } else {
             // Local vault has notes from another phrase
-            vaultKeyManager.lock();
             setVaultMismatch(true);
             setErrorMessage(
               'This 12-word recovery phrase is valid, but belongs to a different vault than the one stored in this browser.'
@@ -299,6 +306,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
         await storageAdapter.initVault(token);
       }
 
+      wipe(vaultKeyManager.unlock(cleanPhrase).verifierKey);
       onUnlocked();
     } catch (err) {
       console.error('Unlock failure:', err);
@@ -314,9 +322,7 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
     try {
       setIsUnlocking(true);
       setErrorMessage(null);
-      await storageAdapter.resetVault();
-      // The phrase held behind biometrics opened the vault that was just removed
-      await biometricService.disableBiometrics();
+      await eraseLocalVault();
       const { verifierKey } = vaultKeyManager.unlock(cleanPhrase);
       const token = createVerifierToken(verifierKey);
       wipe(verifierKey);
@@ -332,15 +338,18 @@ export const UnlockModal: React.FC<UnlockModalProps> = ({
   };
 
   const handlePurgeVault = async () => {
-    await storageAdapter.resetVault();
-    vaultKeyManager.lock();
-    await biometricService.disableBiometrics();
-    setBiometricEnabled(false);
-    clearStoredCredentials();
+    let result = 'Local vault cleared successfully. You can create a new vault or restore your 12 words.';
+    try {
+      await eraseLocalVault();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      result = `The local vault could not be completely erased (${msg}). Reload the app and try again.`;
+    }
+    setBiometricEnabled(await biometricService.isEnabled());
     setShowPurgeConfirm(false);
     setVaultMismatch(false);
     handleClear();
-    setErrorMessage('Local vault cleared successfully. You can create a new vault or restore your 12 words.');
+    setErrorMessage(result);
   };
 
   // Check biometric availability and trigger prompt if enabled

@@ -6,6 +6,7 @@ import { wipe } from '../crypto/utils.js';
 import { vaultKeyManager } from '../services/vaultKeyManager.js';
 import { storageAdapter } from '../services/storage/indexedDbAdapter.js';
 import { biometricService } from '../services/biometricService.js';
+import { eraseLocalVault } from '../services/eraseVault.js';
 
 interface OnboardingModalProps {
   onVaultCreated: () => void;
@@ -91,8 +92,8 @@ ${phrase}
       setIsInitializing(true);
       setBackupWarning(null);
 
-      // Reset any old local vault data so the new vault starts completely fresh
-      await storageAdapter.resetVault();
+      // Remove any old local vault so the new vault starts completely fresh
+      await eraseLocalVault();
 
       // Derive keys in volatile memory
       const { verifierKey } = vaultKeyManager.unlock(phrase);

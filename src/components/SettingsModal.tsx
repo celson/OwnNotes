@@ -26,7 +26,7 @@ import {
   clearSupabaseConfig,
 } from '../services/supabase/config.js';
 import { supabaseSync } from '../services/supabase/syncService.js';
-import { resetSupabaseClient } from '../services/supabase/client.js';
+import { discardSupabaseSession, resetSupabaseClient } from '../services/supabase/client.js';
 import { biometricService } from '../services/biometricService.js';
 import { checkVerifierToken } from '../crypto/kdf.js';
 import { phraseToSeed, deriveAllKeys, wipe } from '../crypto/index.js';
@@ -212,6 +212,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     })();
     return () => {
       active = false;
+      // For the same reason, a typed recovery phrase must not outlive the open dialog
+      setShowBiometricPhraseInput(false);
+      setBiometricPhraseInput('');
     };
   }, [isOpen]);
 
@@ -337,6 +340,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     try {
       setIsTesting(true);
+      // The session of one project must not be sent to another
+      const previous = getSupabaseConfig();
+      if (previous && previous.url !== supabaseUrl.trim()) discardSupabaseSession();
       setSupabaseConfig(supabaseUrl, supabaseAnonKey);
       resetSupabaseClient();
       supabaseSync.resetClaim();
@@ -358,6 +364,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleDisconnectSupabase = () => {
+    discardSupabaseSession();
     clearSupabaseConfig();
     resetSupabaseClient();
     supabaseSync.resetClaim();

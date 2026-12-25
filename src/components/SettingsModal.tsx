@@ -204,7 +204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const avail = await biometricService.isAvailable();
       const enabled = await biometricService.isEnabled();
       if (active) {
-        setIsBiometricHardwareAvailable(avail.isAvailable);
+        setIsBiometricHardwareAvailable(avail.canEnable || (avail.isAvailable && enabled));
         setIsBiometricActive(enabled);
       }
     })();
@@ -485,7 +485,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Autenticação por Impressão Digital (Biometria)
                 </h4>
                 <p className="text-slate-400 mb-3 leading-relaxed">
-                  Permite desbloquear o cofre instantaneamente com sua impressão digital. A frase BIP-39 é protegida pelo hardware de segurança (KeyStore) do seu dispositivo.
+                  Permite desbloquear o cofre instantaneamente com sua impressão digital. A frase BIP-39 é protegida pelo hardware de segurança (KeyStore) do seu dispositivo e só pode ser lida com a sua biometria. Se você cadastrar uma nova digital ou rosto no aparelho, precisará das 12 palavras para ativar de novo.
                 </p>
 
                 {biometricMessage && (

@@ -28,7 +28,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     void (async () => {
       const avail = await biometricService.isAvailable();
       if (active) {
-        setIsBiometricAvailable(avail.isAvailable);
+        setIsBiometricAvailable(avail.canEnable);
       }
     })();
     return () => {

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Key, Copy, Check, Download, AlertTriangle, ArrowRight, Fingerprint } from 'lucide-react';
 import { generatePhrase, isValidPhrase } from '../crypto/mnemonic.js';
 import { createVerifierToken } from '../crypto/kdf.js';
+import { wipe } from '../crypto/utils.js';
 import { vaultKeyManager } from '../services/vaultKeyManager.js';
 import { storageAdapter } from '../services/storage/indexedDbAdapter.js';
 import { biometricService } from '../services/biometricService.js';
@@ -98,6 +99,7 @@ ${phrase}
 
       // Generate the challenge verifier token to store in IndexedDB
       const verifierToken = createVerifierToken(verifierKey);
+      wipe(verifierKey);
       await storageAdapter.initVault(verifierToken);
 
       // Optionally register biometrics on this device

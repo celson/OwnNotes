@@ -43,6 +43,8 @@ export function decryptBytes(ciphertext: Uint8Array, nonce: Uint8Array, key: Uin
  */
 export function encryptNote(note: NoteItem, key: Uint8Array): EncryptedSerializedRecord {
   const serialized = JSON.stringify({
+    // The record id is stored in the clear: a copy inside the AEAD lets decryptNote detect a swap
+    id: note.id,
     title: note.title,
     body: note.body,
     tags: note.tags || [],
@@ -67,7 +69,7 @@ export function encryptNote(note: NoteItem, key: Uint8Array): EncryptedSerialize
 
 /**
  * Decrypts an EncryptedSerializedRecord into a NoteItem.
- * Throws if authentication fails.
+ * Throws if authentication fails, or if the payload was encrypted for another record id.
  */
 export function decryptNote(record: EncryptedSerializedRecord, key: Uint8Array): NoteItem {
   const nonceBytes = base64ToBytes(record.nonce);
@@ -78,6 +80,11 @@ export function decryptNote(record: EncryptedSerializedRecord, key: Uint8Array):
   wipe(decryptedBytes);
 
   const parsed = JSON.parse(decryptedJson);
+
+  // Payloads written by older versions carry no id
+  if (parsed.id !== undefined && parsed.id !== record.id) {
+    throw new Error('Encrypted payload does not belong to this record id');
+  }
 
   return {
     id: record.id,

@@ -3,11 +3,41 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { getSupabaseConfig } from './config.js';
+import { getSupabaseConfig, type SupabaseConfig } from './config.js';
+
+export const SUPABASE_AUTH_STORAGE_KEY = 'ownnotes-supabase-auth';
+
+/** The parts of the session stored by supabase-js that are needed to revoke it */
+interface StoredSession {
+  access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
+}
 
 let cachedClient: SupabaseClient | null = null;
+/** Bumped to cut every existing client off from the stored session */
+let sessionGeneration = 0;
 let lastUsedUrl = '';
 let lastUsedKey = '';
+
+/**
+ * Session storage for one client. After `discardSupabaseSession` it reads and writes nothing, so a
+ * sign-in or token refresh still running in a discarded client can't bring a session back, nor
+ * touch the session of the client that replaced it.
+ */
+function createSessionStorage() {
+  const generation = sessionGeneration;
+  const isCurrent = () => generation === sessionGeneration;
+  return {
+    getItem: (key: string) => (isCurrent() ? localStorage.getItem(key) : null),
+    setItem: (key: string, value: string) => {
+      if (isCurrent()) localStorage.setItem(key, value);
+    },
+    removeItem: (key: string) => {
+      if (isCurrent()) localStorage.removeItem(key);
+    },
+  };
+}
 
 export function getSupabaseClient(): SupabaseClient | null {
   const config = getSupabaseConfig();
@@ -29,7 +59,8 @@ export function getSupabaseClient(): SupabaseClient | null {
         // it only identifies this device to the `vault_owners` ownership check.
         persistSession: true,
         autoRefreshToken: true,
-        storageKey: 'ownnotes-supabase-auth',
+        storageKey: SUPABASE_AUTH_STORAGE_KEY,
+        ...(typeof localStorage !== 'undefined' && { storage: createSessionStorage() }),
       },
     });
     lastUsedUrl = config.url;
@@ -45,6 +76,70 @@ export function resetSupabaseClient(): void {
   cachedClient = null;
   lastUsedUrl = '';
   lastUsedKey = '';
+}
+
+/**
+ * Revokes a session that is no longer stored on this device. The server refuses an expired access
+ * token, so that one is renewed first, in a client that stores and broadcasts nothing.
+ */
+async function revokeSession(
+  client: SupabaseClient,
+  session: StoredSession,
+  config: SupabaseConfig
+): Promise<void> {
+  try {
+    let token = session.access_token;
+    const expiresAt = session.expires_at;
+    // The margin covers a slow request and a clock that is slightly off
+    if (session.refresh_token && typeof expiresAt === 'number' && expiresAt * 1000 < Date.now() + 60_000) {
+      const temporary = createClient(config.url, config.anonKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+          storageKey: `${SUPABASE_AUTH_STORAGE_KEY}-revoke`,
+        },
+      });
+      const { data, error } = await temporary.auth.refreshSession({ refresh_token: session.refresh_token });
+      if (error) throw error;
+      token = data.session?.access_token;
+    }
+    if (!token) return;
+    // Not auth.signOut(): that also edits the stored session, which may be a new one by then
+    const { error } = await client.auth.admin.signOut(token, 'local');
+    if (error) throw error;
+  } catch (err) {
+    console.warn('Could not revoke the Supabase session on the server:', err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Forgets this device's Supabase session. Everything local happens before this returns, so a vault
+ * opened right afterwards starts from a clean client. The server is told in the background.
+ */
+export function discardSupabaseSession(): void {
+  const config = getSupabaseConfig();
+  let session: StoredSession | null = null;
+  let client: SupabaseClient | null = null;
+  try {
+    const stored = localStorage.getItem(SUPABASE_AUTH_STORAGE_KEY);
+    session = stored ? (JSON.parse(stored) as StoredSession | null) : null;
+    client = getSupabaseClient();
+  } catch {
+    // Unreadable session: there is nothing to revoke
+  }
+
+  sessionGeneration++;
+  resetSupabaseClient();
+  try {
+    localStorage.removeItem(SUPABASE_AUTH_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+
+  if (!client) return;
+  void client.auth.stopAutoRefresh().catch(() => {});
+  if (session && config) void revokeSession(client, session, config);
 }
 
 /**

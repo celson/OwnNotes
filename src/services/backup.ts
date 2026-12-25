@@ -114,8 +114,11 @@ export async function exportVaultBackup(): Promise<void> {
 
 /**
  * Validates a parsed backup object against the active vault keys and checks integrity.
+ * `invalid` counts the records of an unsigned v1 backup that failed verification and were left out.
  */
-export function validateBackupFile(backup: Partial<VaultBackupFile>): { records: EncryptedSerializedRecord[]; version: number } {
+export function validateBackupFile(
+  backup: Partial<VaultBackupFile>
+): { records: EncryptedSerializedRecord[]; invalid: number; version: number } {
   if (backup.format !== 'ownnotes-vault-backup' || !Array.isArray(backup.records)) {
     throw new Error('Invalid OwnNotes backup file format');
   }
@@ -147,25 +150,29 @@ export function validateBackupFile(backup: Partial<VaultBackupFile>): { records:
       wipe(backupKey);
     }
 
-    return { records: v2.records, version: 2 };
+    return { records: v2.records, invalid: 0, version: 2 };
   }
 
-  // Version 1 / legacy format: test decrypt first record if present
-  if (backup.records.length > 0) {
-    const testRecord = backup.records[0];
-    if (testRecord.ciphertext && testRecord.nonce) {
-      const key = vaultKeyManager.getKeyCopy();
-      try {
-        decryptNote(testRecord, key);
-      } catch {
-        throw new Error('Legacy backup records cannot be decrypted with the active vault key.');
-      } finally {
-        wipe(key);
-      }
+  // Version 1 / legacy format has no HMAC, so every record has to authenticate on its own
+  const key = vaultKeyManager.getKeyCopy();
+  const isAuthentic = (record: EncryptedSerializedRecord) => {
+    try {
+      decryptNote(record, key);
+      return true;
+    } catch {
+      return false;
     }
+  };
+  const records = backup.records.filter(isAuthentic);
+  wipe(key);
+
+  if (records.length === 0 && backup.records.length > 0) {
+    throw new Error(
+      'Legacy backup records cannot be decrypted with the active vault key. Nothing was imported.'
+    );
   }
 
-  return { records: backup.records, version: 1 };
+  return { records, invalid: backup.records.length - records.length, version: 1 };
 }
 
 /**
@@ -174,7 +181,7 @@ export function validateBackupFile(backup: Partial<VaultBackupFile>): { records:
  */
 export async function importVaultBackup(
   fileContent: string
-): Promise<{ imported: number; skipped: number; version: number }> {
+): Promise<{ imported: number; skipped: number; invalid: number; version: number }> {
   let parsed: Partial<VaultBackupFile>;
   try {
     parsed = JSON.parse(fileContent) as Partial<VaultBackupFile>;
@@ -182,7 +189,7 @@ export async function importVaultBackup(
     throw new Error('Failed to parse backup file as valid JSON.');
   }
 
-  const { records, version } = validateBackupFile(parsed);
+  const { records, invalid, version } = validateBackupFile(parsed);
 
   let count = 0;
   for (const record of records) {
@@ -191,5 +198,5 @@ export async function importVaultBackup(
     }
   }
 
-  return { imported: count, skipped: records.length - count, version };
+  return { imported: count, skipped: records.length - count, invalid, version };
 }

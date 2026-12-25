@@ -5,6 +5,7 @@ import { encryptNote, decryptNote, wipe, generateUUID } from './crypto/index.js'
 import type { NoteItem } from './crypto/types.js';
 import { supabaseSync, isSupabaseConfigured, type SyncStatus } from './services/supabase/index.js';
 import { biometricService } from './services/biometricService.js';
+import { clearStoredCredentials } from './services/credentials.js';
 
 import { SecurityHeader } from './components/SecurityHeader.js';
 import { Sidebar, type FilterType } from './components/Sidebar.js';
@@ -450,6 +451,7 @@ Enjoy private note taking!
       await biometricService.disableBiometrics();
       await storageAdapter.resetVault();
       vaultKeyManager.lock();
+      clearStoredCredentials();
     } finally {
       isPurgingRef.current = false;
     }

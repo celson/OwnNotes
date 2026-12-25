@@ -314,6 +314,45 @@ describe('trash and permanent delete', () => {
   });
 });
 
+describe('purge credentials', () => {
+  it('removes the GitHub token and the Supabase session but keeps the configuration', async () => {
+    localStorage.setItem('ownnotes_github_token', 'token');
+    localStorage.setItem('ownnotes-supabase-auth', '{}');
+    localStorage.setItem('ownnotes_supabase_url', 'https://example.invalid');
+    await start();
+
+    await purge();
+    await wait(30);
+
+    expect(localStorage.getItem('ownnotes_github_token')).toBeNull();
+    expect(localStorage.getItem('ownnotes-supabase-auth')).toBeNull();
+    expect(localStorage.getItem('ownnotes_supabase_url')).toBe('https://example.invalid');
+    expect(h.local.size).toBe(0);
+    localStorage.clear();
+  });
+});
+
+describe('a vault opened right after a purge', () => {
+  it('stores its notes even while the server has not answered the sign-out', async () => {
+    h.cloud = true;
+    localStorage.setItem('ownnotes-supabase-auth', JSON.stringify({ access_token: 'token' }));
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    await start();
+    await purge();
+    await wait(30);
+    expect(vaultKeyManager.isUnlocked()).toBe(false);
+
+    act(() => void vaultKeyManager.unlock(generatePhrase()));
+    await wait(50);
+    const before = h.local.size;
+    click('New Encrypted Note');
+    await wait(50);
+
+    expect(h.local.size).toBe(before + 1);
+    localStorage.clear();
+  });
+});
+
 describe('purge with a pending edit', () => {
   it('does not write notes back into a purged vault', async () => {
     await start();

@@ -167,7 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncStatusChange,
 }) => {
   const [activeTab, setActiveTab] = useState<'security' | 'supabase'>('security');
-  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<{ text: string; isWarning: boolean } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [purgeCloud, setPurgeCloud] = useState(false);
@@ -206,6 +206,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (active) {
         setIsBiometricHardwareAvailable(avail.canEnable || (avail.isAvailable && enabled));
         setIsBiometricActive(enabled);
+        // This component stays mounted, so a purged token would otherwise linger in the field
+        setGithubTokenInput(getStoredGitHubToken());
       }
     })();
     return () => {
@@ -245,18 +247,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const keys = deriveAllKeys(seed);
       wipe(seed);
 
-      const storedToken = await storageAdapter.getVerifierToken();
-      if (storedToken) {
-        const matches = checkVerifierToken(keys.verifierKey, storedToken);
-        wipe(keys.vaultKey);
-        wipe(keys.backupKey);
-        if (!matches) {
-          setBiometricMessage({ type: 'error', text: 'A frase digitada não corresponde ao cofre atualmente aberto.' });
-          return;
-        }
-      } else {
-        wipe(keys.vaultKey);
-        wipe(keys.backupKey);
+      // Only the verifier key is needed here
+      wipe(keys.vaultKey);
+      wipe(keys.backupKey);
+
+      let matches: boolean;
+      try {
+        const storedToken = await storageAdapter.getVerifierToken();
+        matches = !storedToken || checkVerifierToken(keys.verifierKey, storedToken);
+      } finally {
+        wipe(keys.verifierKey);
+      }
+      if (!matches) {
+        setBiometricMessage({ type: 'error', text: 'A frase digitada não corresponde ao cofre atualmente aberto.' });
+        return;
       }
 
       // Prompt biometrics & save to native Keystore
@@ -300,10 +304,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const text = await file.text();
       const res = await importVaultBackup(text);
-      const skipped = res.skipped > 0 ? ` Skipped ${res.skipped} (already up to date or invalid).` : '';
-      setImportStatus(`Successfully restored ${res.imported} encrypted notes.${skipped}`);
+      const skipped = res.skipped > 0 ? ` Skipped ${res.skipped} (already up to date).` : '';
+      const invalid =
+        res.invalid > 0
+          ? ` ${res.invalid} could not be verified and ${res.invalid === 1 ? 'was' : 'were'} left out. Keep the backup file.`
+          : '';
+      const status = {
+        text: `Restored ${res.imported} encrypted notes.${skipped}${invalid}`,
+        isWarning: res.invalid > 0,
+      };
+      setImportStatus(status);
       onReloadNotes();
-      setTimeout(() => setImportStatus(null), 4000);
+      // Notes that were left out must not go unnoticed: that message stays, also when the timer of
+      // an earlier import runs out
+      if (!status.isWarning) {
+        setTimeout(() => setImportStatus((current) => (current === status ? null : current)), 4000);
+      }
     } catch (err) {
       console.error('Import error:', err);
       alert(err instanceof Error ? err.message : 'Invalid or corrupted backup file.');
@@ -587,9 +603,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
 
               {importStatus && (
-                <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 p-2.5 rounded-lg mb-3 flex items-center gap-2">
-                  <CheckCircle className="w-4 h-4 text-emerald-400" />
-                  <span>{importStatus}</span>
+                <div className={`p-2.5 rounded-lg mb-3 flex items-center gap-2 border ${
+                  importStatus.isWarning
+                    ? 'bg-amber-500/10 border-amber-500/20 text-amber-300'
+                    : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                }`}>
+                  {importStatus.isWarning ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                  )}
+                  <span>{importStatus.text}</span>
                 </div>
               )}
 

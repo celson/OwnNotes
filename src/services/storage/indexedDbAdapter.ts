@@ -189,8 +189,14 @@ export class IndexedDbAdapter {
    * Merges one cloud row into local storage by timestamp. This is the single place
    * that decides who wins, and it compares and writes in one transaction so a save
    * made meanwhile is never overwritten. Returns true if local records changed.
+   *
+   * `isAuthentic` is asked only about a live row that is about to be written. It must be
+   * synchronous: awaiting anything but Dexie would end the transaction.
    */
-  async applyRemoteRow(row: SupabaseNoteRow): Promise<boolean> {
+  async applyRemoteRow(
+    row: SupabaseNoteRow,
+    isAuthentic: (record: EncryptedSerializedRecord) => boolean
+  ): Promise<boolean> {
     return db.transaction('rw', db.records, db.tombstones, async () => {
       const local = await db.records.get(row.id);
       const tombstone = await db.tombstones.get(row.id);
@@ -207,13 +213,15 @@ export class IndexedDbAdapter {
 
       if (tombstone && tombstone.deletedAt >= row.updated_at) return false;
       if (local && local.updatedAt >= row.updated_at) return false;
-      await db.records.put({
+      const record = {
         id: row.id,
         nonce: row.nonce,
         ciphertext: row.ciphertext,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
-      });
+      };
+      if (!isAuthentic(record)) return false;
+      await db.records.put(record);
       await db.tombstones.delete(row.id);
       return true;
     });

@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   offline: false,
   pushSizes: [] as number[],
   onPage: null as null | (() => Promise<void> | void),
+  onClaim: null as null | (() => Promise<void> | void),
+  claims: 0,
   realtime: null as null | ((payload: any) => Promise<void>),
 }));
 
@@ -56,7 +58,11 @@ vi.mock('../src/services/supabase/client.js', () => {
     subscribe: () => channel,
   };
   const client = {
-    rpc: async () => ({ error: null }),
+    rpc: async () => {
+      h.claims++;
+      await h.onClaim?.();
+      return { error: null };
+    },
     from: () => query(),
     channel: () => channel,
     removeChannel: () => {},
@@ -68,25 +74,28 @@ import { supabaseSync } from '../src/services/supabase/syncService.js';
 import { storageAdapter } from '../src/services/storage/indexedDbAdapter.js';
 import { vaultKeyManager } from '../src/services/vaultKeyManager.js';
 import { importVaultBackup, createVaultBackupObject } from '../src/services/backup.js';
-import { generatePhrase } from '../src/crypto/index.js';
+import { generatePhrase, encryptNote, encryptBytes, bytesToBase64, encodeUtf8, wipe } from '../src/crypto/index.js';
 
-const rec = (id: string, updatedAt: number) => ({
-  id,
-  nonce: `n${updatedAt}`,
-  ciphertext: `c${updatedAt}`,
-  createdAt: 1,
-  updatedAt,
-});
+// Real ciphertext: remote rows that do not authenticate are never written locally
+const rec = (id: string, updatedAt: number) => {
+  const key = vaultKeyManager.getKeyCopy();
+  const record = encryptNote({ id, title: id, body: '', tags: [], createdAt: 1, updatedAt }, key);
+  wipe(key);
+  return record;
+};
 
-const row = (id: string, updatedAt: number, deleted = false): SupabaseNoteRow => ({
-  id,
-  vault_id: vaultKeyManager.getVaultId()!,
-  nonce: deleted ? '' : `n${updatedAt}`,
-  ciphertext: deleted ? '' : `c${updatedAt}`,
-  created_at: deleted ? 0 : 1,
-  updated_at: updatedAt,
-  is_deleted: deleted,
-});
+const row = (id: string, updatedAt: number, deleted = false): SupabaseNoteRow => {
+  const { nonce, ciphertext } = deleted ? { nonce: '', ciphertext: '' } : rec(id, updatedAt);
+  return {
+    id,
+    vault_id: vaultKeyManager.getVaultId()!,
+    nonce,
+    ciphertext,
+    created_at: deleted ? 0 : 1,
+    updated_at: updatedAt,
+    is_deleted: deleted,
+  };
+};
 
 const putRemote = (r: SupabaseNoteRow) => h.remote.set(r.id, r);
 const local = async (id: string) => (await storageAdapter.getAllEncrypted()).find((r) => r.id === id);
@@ -102,12 +111,28 @@ const deletePermanently = async (id: string) => {
 beforeEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   vi.restoreAllMocks();
-  Object.assign(h, { cap: 1000, pages: 0, failPage: null, pushFail: false, offline: false, onPage: null, realtime: null });
+  Object.assign(h, { cap: 1000, pages: 0, failPage: null, pushFail: false, offline: false, onPage: null, onClaim: null, claims: 0, realtime: null });
   h.remote.clear();
   h.pushSizes.length = 0;
   await storageAdapter.resetVault();
   vaultKeyManager.unlock(generatePhrase());
   supabaseSync.resetClaim();
+});
+
+describe('vault claim', () => {
+  it('does not trust a claim that was reset while its request was pending', async () => {
+    h.onClaim = () => {
+      h.onClaim = null;
+      supabaseSync.resetClaim();
+    };
+    await supabaseSync.syncAll();
+    expect(h.pages).toBe(0);
+    expect(supabaseSync.getStatus()).toBe('idle');
+
+    await supabaseSync.syncAll();
+    expect(h.claims).toBe(2);
+    expect(supabaseSync.getStatus()).toBe('synced');
+  });
 });
 
 describe('permanent delete', () => {
@@ -245,9 +270,9 @@ describe('changes while syncing', () => {
     await storageAdapter.saveEncrypted(rec('a', 10));
     putRemote(row('a', 20));
     const apply = storageAdapter.applyRemoteRow.bind(storageAdapter);
-    vi.spyOn(storageAdapter, 'applyRemoteRow').mockImplementationOnce(async (r) => {
+    vi.spyOn(storageAdapter, 'applyRemoteRow').mockImplementationOnce(async (r, isAuthentic) => {
       await storageAdapter.saveEncrypted(rec('a', 30));
-      return apply(r);
+      return apply(r, isAuthentic);
     });
 
     await supabaseSync.syncAll();
@@ -318,6 +343,104 @@ describe('realtime events', () => {
   });
 });
 
+describe('unverified remote rows', () => {
+  const garbage = (id: string, updatedAt: number): SupabaseNoteRow => ({
+    ...row(id, updatedAt),
+    nonce: bytesToBase64(new Uint8Array(24)),
+    ciphertext: bytesToBase64(new Uint8Array(48)),
+  });
+  const swapped = (id: string, updatedAt: number): SupabaseNoteRow => ({ ...row('other', updatedAt), id });
+  const legacy = (id: string, updatedAt: number): SupabaseNoteRow => {
+    const key = vaultKeyManager.getKeyCopy();
+    const { nonce, ciphertext } = encryptBytes(encodeUtf8(JSON.stringify({ title: 'old', body: '' })), key);
+    wipe(key);
+    return { ...row(id, updatedAt), nonce: bytesToBase64(nonce), ciphertext: bytesToBase64(ciphertext) };
+  };
+  const realtime = async (newRow: SupabaseNoteRow) => {
+    h.offline = true;
+    const onChange = vi.fn();
+    const unsubscribe = supabaseSync.subscribeRealtime(onChange);
+    await vi.waitFor(() => expect(h.realtime).not.toBeNull());
+    await h.realtime!({ eventType: 'UPDATE', new: newRow, old: {} });
+    unsubscribe();
+    return onChange;
+  };
+
+  it.each([
+    ['garbage', garbage],
+    ["another note's ciphertext", swapped],
+  ])('keeps the local note when the full sync receives %s', async (_name, forge) => {
+    const mine = rec('a', 10);
+    await storageAdapter.saveEncrypted(mine);
+    const forged = forge('a', 20);
+    putRemote(forged);
+    putRemote(garbage('unknown', 20));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await supabaseSync.syncAll();
+
+    expect(await storageAdapter.getAllEncrypted()).toEqual([mine]);
+    expect(await storageAdapter.getTombstones()).toEqual([]);
+    expect(h.remote.get('a')).toEqual(forged);
+    expect(h.pushSizes).toEqual([]);
+    expect(warn.mock.calls).toEqual([
+      ['Rejected remote record that failed verification: a'],
+      ['Rejected remote record that failed verification: unknown'],
+    ]);
+  });
+
+  it.each([
+    ['garbage', garbage],
+    ["another note's ciphertext", swapped],
+  ])('keeps the local note when a realtime event carries %s', async (_name, forge) => {
+    const mine = rec('a', 10);
+    await storageAdapter.saveEncrypted(mine);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const onChange = await realtime(forge('a', 20));
+
+    expect(await storageAdapter.getAllEncrypted()).toEqual([mine]);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('accepts a newer row written by a version that did not bind the id', async () => {
+    await storageAdapter.saveEncrypted(rec('a', 10));
+    putRemote(legacy('a', 20));
+    await supabaseSync.syncAll();
+    expect((await local('a'))?.updatedAt).toBe(20);
+  });
+
+  it('does not verify rows that would not be applied', async () => {
+    await storageAdapter.saveEncrypted(rec('a', 30));
+    putRemote(garbage('a', 20));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await supabaseSync.syncAll();
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.remote.get('a').updated_at).toBe(30);
+  });
+
+  it('writes nothing when the vault is locked just before verification', async () => {
+    await storageAdapter.saveEncrypted(rec('a', 10));
+    const mine = await local('a');
+    putRemote(row('a', 20));
+    const apply = storageAdapter.applyRemoteRow.bind(storageAdapter);
+    vi.spyOn(storageAdapter, 'applyRemoteRow').mockImplementationOnce(async (r, isAuthentic) =>
+      apply(r, (record) => {
+        vaultKeyManager.lock();
+        return isAuthentic(record);
+      })
+    );
+
+    await supabaseSync.syncAll();
+
+    expect(await local('a')).toEqual(mine);
+    expect(h.pushSizes).toEqual([]);
+    expect(supabaseSync.getStatus()).not.toBe('error');
+  });
+});
+
 describe('backup import', () => {
   const backupOf = async (...records: ReturnType<typeof rec>[]) => {
     for (const r of records) await storageAdapter.saveEncrypted(r);
@@ -331,7 +454,7 @@ describe('backup import', () => {
 
     const result = await importVaultBackup(backup);
 
-    expect(result).toEqual({ imported: 1, skipped: 2, version: 2 });
+    expect(result).toEqual({ imported: 1, skipped: 2, invalid: 0, version: 2 });
     expect((await local('newer'))?.updatedAt).toBe(99);
     expect((await local('gone'))?.updatedAt).toBe(10);
   });

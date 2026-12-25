@@ -60,6 +60,7 @@ Plaintext Payload structure (prior to encryption):
 
 ```typescript
 interface NotePayload {
+  id?: string;         // copy of the record id; absent in notes saved by older versions
   title: string;
   body: string;
   tags: string[];
@@ -73,6 +74,15 @@ interface NotePayload {
 Notice:
 - Plaintext payload contains all human-readable metadata.
 - Outside the ciphertext, only random IDs, timestamps, and nonces are visible.
+
+### Integrity
+
+The AEAD authenticates the payload. The payload's `id` must equal the record's `id`, which ties a ciphertext to its record. Live rows from cloud sync and records from unsigned v1 backups are written locally only after they pass this check.
+
+Not authenticated:
+- `createdAt` and `updatedAt` (restoring a deleted note changes `updatedAt` without re-encrypting). A malicious server can replay an older ciphertext with a newer date.
+- The `id` of payloads that predate the field. Such ciphertexts can still be swapped between records.
+- Deletions. Tombstone rows and Realtime delete events can be forged by the server.
 
 ---
 
